@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from zero_orbax._algebra import raise_orbax_boundary, validate_timeout
 from zero_orbax.types import PyTree
 
 
@@ -44,8 +45,8 @@ class Future:
             ValueError: If ``timeout`` is negative.
             BaseException: Any exception raised by the underlying commit callback.
         """
-        if timeout is not None and timeout < 0:
-            raise ValueError(f"Future timeout must be non-negative, got {timeout}.")
+        if timeout is not None:
+            _ = raise_orbax_boundary(validate_timeout(timeout, barrier_id="future", label="Future"))
         if self._exception is not None:
             raise self._exception
         if not self._done and self._commit_callback is not None:

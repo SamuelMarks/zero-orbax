@@ -3,41 +3,53 @@
 This module provides strongly typed, zero-dependency internal primitives for
 Orbax compatibility, including file I/O (local VFS and virtual schemes),
 atomic writes, a chunked TensorStore driver, a pure-Python RFC 8949 Msgpack
-engine, multi-host barrier synchronization, and global array sharding utilities.
+engine backed by total algebraic wire codecs, multi-host barrier synchronization,
+and global array sharding utilities.
 """
 
 from __future__ import annotations
 
 import contextvars
-import dataclasses
-import json
 import os
 import pathlib
 import shutil
-import struct
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Union
-from typing_extensions import TypeAlias
+from typing import TypeAlias
 
+import zero_jax
 from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor, as_tensor_obj
-from ml_switcheroo_ir import LogicalGraph, LogicalMesh, PartitionSpec
-import zero_jax
-from zero_jax import numpy as jnp, tree_util as jax_tree_util
-from zero_jax.sharding import (
-    Mesh as JaxMesh,
-    NamedSharding as JaxNamedSharding,
-    PartitionSpec as JaxPartitionSpec,
-    Sharding as JaxSharding,
-    SingleDeviceSharding as JaxSingleDeviceSharding,
-)
+from ml_switcheroo_compiler.core.dtype import parse_dtype_result
+from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
+from ml_switcheroo_compiler.core.tensor import ensure_tensor
+from ml_switcheroo_ir import Err, FrozenLogicalGraph, LogicalMesh, PartitionSpec
+from zero_jax import numpy as jnp
+from zero_jax.sharding import Mesh as JaxMesh
+from zero_jax.sharding import NamedSharding as JaxNamedSharding
+from zero_jax.sharding import PartitionSpec as JaxPartitionSpec
+from zero_jax.sharding import Sharding as JaxSharding
+from zero_jax.sharding import SingleDeviceSharding as JaxSingleDeviceSharding
 
+from zero_orbax._algebra import (
+    MSGPACK_LEGACY_MAGIC,
+    VIRTUAL_URI_SCHEMES,
+    PackedWireValue,
+    ReconstructedGraphNode,
+    SerializedArray,
+    StoragePathDomainFault,
+    encode_pytree_wire_result,
+    normalize_virtual_uri_key,
+    pack_msgpack_bytes,
+    pack_pytree_bytes_result,
+    raise_orbax_boundary,
+    raise_orbax_domain_error,
+    unpack_msgpack_bytes_result,
+    unpack_pytree_bytes_result,
+    validate_host_topology,
+    validate_timeout,
+)
 from zero_orbax.types import (
-    ArrayProtocol,
-    BytesSerializableProtocol,
-    GraphProtocol,
     JsonValue,
     PathLike,
     PyTree,
@@ -49,8 +61,6 @@ from zero_orbax.types import (
     normalize_path,
 )
 
-_COMPILER_DTYPE_MAP: dict[str, CompilerDType] = {member.name: member for member in CompilerDType}
-
 
 def resolve_compiler_dtype(dtype_str: str) -> CompilerDType:
     """Resolve a string dtype identifier into a ``CompilerDType`` enum member.
@@ -59,13 +69,16 @@ def resolve_compiler_dtype(dtype_str: str) -> CompilerDType:
         dtype_str: String representation of the data type (e.g. ``"float32"`` or ``"DType.float32"``).
 
     Returns:
-        CompilerDType: Corresponding compiler data type enum member.
+        CompilerDType: Corresponding compiler data type enum member, falling back to ``float32``.
     """
     clean = dtype_str[6:] if dtype_str.startswith("DType.") else dtype_str
-    return _COMPILER_DTYPE_MAP.get(clean, CompilerDType.float32)
+    parsed = parse_dtype_result(clean)
+    if isinstance(parsed, Err):
+        return CompilerDType.float32
+    return parsed.value
 
 
-_VIRTUAL_SCHEMES: tuple[str, ...] = ("gs://", "s3://", "memory://")
+_VIRTUAL_SCHEMES: tuple[str, ...] = VIRTUAL_URI_SCHEMES
 _VFS_FILES_CTX: contextvars.ContextVar[dict[str, bytes] | None] = contextvars.ContextVar(
     "_VFS_FILES_CTX",
     default=None,
@@ -123,12 +136,7 @@ def _normalize_virtual_key(key: str) -> str:
     Returns:
         str: Normalized virtual URI or path key.
     """
-    for scheme in _VIRTUAL_SCHEMES:
-        if key.startswith(scheme):
-            rest = key[len(scheme) :]
-            parts = [p for p in rest.split("/") if p]
-            return scheme + "/".join(parts)
-    return key.rstrip("/") if key != "/" else key
+    return normalize_virtual_uri_key(key)
 
 
 class VirtualFileSystem:
@@ -230,7 +238,14 @@ class FileSystemIO:
             if norm.is_file():
                 return norm.read_bytes()
         if strict:
-            raise FileNotFoundError(f"Path not found: {raw_str}")
+            raise_orbax_domain_error(
+                StoragePathDomainFault(
+                    path=raw_str,
+                    operation="read",
+                    is_missing=True,
+                    detail=f"Path not found: {raw_str}",
+                )
+            )
         return b""
 
     def write(
@@ -488,143 +503,6 @@ class AtomicityTemporaryPath:
             os.chmod(pathlib.Path(self._final_str), self.permission_mode)
 
 
-class SerializedArray:
-    """Strongly typed array representation preserving ``shape``, ``dtype``, and ``tobytes()``."""
-
-    def __init__(
-        self,
-        data: PyTree,
-        shape: tuple[int, ...],
-        dtype: str = "float32",
-        raw_bytes: bytes = b"",
-    ) -> None:
-        """Initialize a SerializedArray.
-
-        Args:
-            data: Nested Python list or scalar data.
-            shape: Tuple of integer dimensions.
-            dtype: Data type string identifier. Defaults to ``"float32"``.
-            raw_bytes: Optional raw byte representation. Defaults to ``b""``.
-        """
-        self._data: PyTree = data
-        self._shape: tuple[int, ...] = shape
-        self._dtype: str = dtype
-        self._raw_bytes: bytes = raw_bytes
-
-    @property
-    def shape(self) -> tuple[int, ...]:
-        """Return the shape dimensions of the array.
-
-        Returns:
-            tuple[int, ...]: Array shape tuple.
-        """
-        return self._shape
-
-    @property
-    def dtype(self) -> str:
-        """Return the element data type string.
-
-        Returns:
-            str: Data type identifier.
-        """
-        return self._dtype
-
-    @property
-    def ndim(self) -> int:
-        """Return the number of dimensions of the array.
-
-        Returns:
-            int: Number of array dimensions.
-        """
-        return len(self._shape)
-
-    @property
-    def size(self) -> int:
-        """Return the total number of elements in the array.
-
-        Returns:
-            int: Total element count.
-        """
-        total = 1
-        for dim in self._shape:
-            total *= dim
-        return total
-
-    def tolist(self) -> PyTree:
-        """Return the underlying nested list or scalar representation.
-
-        Returns:
-            PyTree: Nested list or scalar data.
-        """
-        return self._data
-
-    def tobytes(self) -> bytes:
-        """Return the raw byte payload of the array.
-
-        Returns:
-            bytes: Raw bytes.
-        """
-        return self._raw_bytes
-
-    def __eq__(self, other: SerializedArray | PyTree) -> bool:
-        """Compare equality against another ``SerializedArray`` or Python sequence.
-
-        Args:
-            other: Other array or PyTree value to compare.
-
-        Returns:
-            bool: True if shape, dtype, and data match.
-        """
-        if isinstance(other, SerializedArray):
-            return (
-                self._shape == other._shape
-                and self._dtype == other._dtype
-                and self._data == other._data
-            )
-        return bool(self._data == other)
-
-
-jax_tree_util.register_static(SerializedArray)
-
-
-@dataclasses.dataclass(eq=False)
-class ReconstructedGraphNode:
-    """Concrete implementation of ``GraphProtocol`` reconstructed during MessagePack decoding.
-
-    Attributes:
-        name: Graph identifier name.
-        inputs: List of input tensor names.
-        outputs: List of output tensor names.
-    """
-
-    name: str
-    inputs: list[str]
-    outputs: list[str]
-
-    def __eq__(self, other: ReconstructedGraphNode | PyTree) -> bool:
-        """Compare equality against another ``GraphProtocol`` or dictionary representation.
-
-        Args:
-            other: GraphProtocol object or dictionary to compare against.
-
-        Returns:
-            bool: True if ``name``, ``inputs``, and ``outputs`` match.
-        """
-        if isinstance(other, GraphProtocol):
-            return (
-                self.name == other.name
-                and self.inputs == other.inputs
-                and self.outputs == other.outputs
-            )
-        if isinstance(other, Mapping):
-            return (
-                other.get("name") == self.name
-                and other.get("inputs") == self.inputs
-                and other.get("outputs") == self.outputs
-            )
-        return False
-
-
 class TensorStoreDriver:
     """Chunked array and tensor storage driver compatible with TensorStore specifications."""
 
@@ -753,22 +631,12 @@ class TensorStoreDriver:
         return restored
 
 
-_MSGPACK_MAGIC = b"\x93ZMPK"
-_PackedMsgpackValue: TypeAlias = Union[
-    None,
-    bool,
-    int,
-    float,
-    str,
-    bytes,
-    list["_PackedMsgpackValue"],
-    tuple["_PackedMsgpackValue", ...],
-    dict[str, "_PackedMsgpackValue"],
-]
+_MSGPACK_MAGIC: bytes = MSGPACK_LEGACY_MAGIC
+_PackedMsgpackValue: TypeAlias = PackedWireValue
 
 
 def _encode_pytree_to_json_value(
-    node: PyTree | set[PyTree] | frozenset[PyTree] | pathlib.Path,
+    node: PyTree | set[PyTree] | frozenset[PyTree] | pathlib.Path | FrozenLogicalGraph,
 ) -> _PackedMsgpackValue:
     """Recursively encode a PyTree into a tagged MessagePack-serializable structure.
 
@@ -781,154 +649,7 @@ def _encode_pytree_to_json_value(
     Raises:
         TypeError: If ``node`` is an unsupported type.
     """
-    if node is None or isinstance(node, (bool, int, float, str, bytes)):
-        return node
-    if isinstance(node, complex):
-        return {"__ztype__": "complex", "real": node.real, "imag": node.imag}
-    if isinstance(node, pathlib.Path):
-        return {"__ztype__": "path", "path": str(node)}
-    if isinstance(node, set):
-        return {
-            "__ztype__": "set",
-            "items": [_encode_pytree_to_json_value(item) for item in sorted(node, key=repr)],
-        }
-    if isinstance(node, frozenset):
-        return {
-            "__ztype__": "frozenset",
-            "items": [_encode_pytree_to_json_value(item) for item in sorted(node, key=repr)],
-        }
-    if isinstance(node, LogicalGraph):
-        return {
-            "__ztype__": "logical_graph",
-            "payload": node.to_json(),
-        }
-    if isinstance(node, ArrayProtocol):
-        raw_bytes = node.tobytes() if isinstance(node, BytesSerializableProtocol) else b""
-        array_kind = (
-            "tensor"
-            if isinstance(node, CompilerTensor)
-            else ("serialized_array" if isinstance(node, SerializedArray) else "jax_array")
-        )
-        return {
-            "__ztype__": "array",
-            "array_kind": array_kind,
-            "shape": [int(d) for d in node.shape],
-            "dtype": str(node.dtype),
-            "data": _encode_pytree_to_json_value(array_to_nested_list(node)),
-            "raw": raw_bytes,
-        }
-    if isinstance(node, GraphProtocol):
-        return {
-            "__ztype__": "graph_protocol",
-            "name": node.name,
-            "inputs": [str(x) for x in node.inputs],
-            "outputs": [str(x) for x in node.outputs],
-        }
-    if isinstance(node, tuple):
-        return {
-            "__ztype__": "tuple",
-            "items": [_encode_pytree_to_json_value(item) for item in node],
-        }
-    if isinstance(node, Mapping):
-        return {str(k): _encode_pytree_to_json_value(v) for k, v in node.items()}
-    if isinstance(node, Sequence):
-        return [_encode_pytree_to_json_value(item) for item in node]
-    raise TypeError(f"Unsupported PyTree node type for MessagePack serialization: {type(node)}")
-
-
-def _decode_json_value_to_pytree(
-    value: _PackedMsgpackValue | JsonValue,
-    *,
-    preserve_array: bool = False,
-) -> PyTree:
-    """Recursively decode a tagged MessagePack/JSON structure back into a PyTree.
-
-    Args:
-        value: Tagged structure produced by ``_encode_pytree_to_json_value``.
-        preserve_array: If True, reconstruct ``SerializedArray`` instances for array nodes. Defaults to False.
-
-    Returns:
-        PyTree: Reconstructed PyTree structure.
-    """
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, list):
-        return [_decode_json_value_to_pytree(item, preserve_array=preserve_array) for item in value]
-    if isinstance(value, dict):
-        tag = value.get("__ztype__")
-        hex_val = value.get("hex")
-        if tag == "bytes" and isinstance(hex_val, str):
-            return bytes.fromhex(hex_val)
-        path_val = value.get("path")
-        if tag == "path" and isinstance(path_val, str):
-            return pathlib.Path(path_val)
-        real_val = value.get("real")
-        imag_val = value.get("imag")
-        if (
-            tag == "complex"
-            and isinstance(real_val, (int, float))
-            and isinstance(imag_val, (int, float))
-        ):
-            return complex(float(real_val), float(imag_val))
-        items_val = value.get("items")
-        if tag == "tuple" and isinstance(items_val, list):
-            return tuple(
-                _decode_json_value_to_pytree(item, preserve_array=preserve_array)
-                for item in items_val
-            )
-        if tag == "set" and isinstance(items_val, list):
-            return {
-                _decode_json_value_to_pytree(item, preserve_array=preserve_array)
-                for item in items_val
-            }
-        if tag == "frozenset" and isinstance(items_val, list):
-            return frozenset(
-                _decode_json_value_to_pytree(item, preserve_array=preserve_array)
-                for item in items_val
-            )
-        payload_val = value.get("payload")
-        if tag == "logical_graph" and isinstance(payload_val, str):
-            return LogicalGraph.from_json(payload_val)
-        if tag == "graph_protocol":
-            name_val = value.get("name")
-            inputs_val = value.get("inputs")
-            outputs_val = value.get("outputs")
-            return ReconstructedGraphNode(
-                name=str(name_val) if name_val is not None else "",
-                inputs=[str(x) for x in inputs_val] if isinstance(inputs_val, list) else [],
-                outputs=[str(x) for x in outputs_val] if isinstance(outputs_val, list) else [],
-            )
-        if tag == "array":
-            decoded_data = _decode_json_value_to_pytree(
-                value.get("data"),
-                preserve_array=preserve_array,
-            )
-            if preserve_array:
-                raw_shape = value.get("shape")
-                shape_tuple = (
-                    tuple(int(dim) for dim in raw_shape if isinstance(dim, int))
-                    if isinstance(raw_shape, list)
-                    else ()
-                )
-                dtype_str = str(value.get("dtype", "float32"))
-                raw_field = value.get("raw")
-                raw_bytes = (
-                    raw_field
-                    if isinstance(raw_field, bytes)
-                    else (bytes.fromhex(hex_val) if isinstance(hex_val, str) and hex_val else b"")
-                )
-                return SerializedArray(
-                    data=decoded_data,
-                    shape=shape_tuple,
-                    dtype=dtype_str,
-                    raw_bytes=raw_bytes,
-                )
-            return decoded_data
-        return {
-            k: _decode_json_value_to_pytree(v, preserve_array=preserve_array)
-            for k, v in value.items()
-        }
-    return value
+    return raise_orbax_boundary(encode_pytree_wire_result(node))
 
 
 def _pack_msgpack_bytes(value: _PackedMsgpackValue | JsonValue) -> bytes:
@@ -940,72 +661,7 @@ def _pack_msgpack_bytes(value: _PackedMsgpackValue | JsonValue) -> bytes:
     Returns:
         bytes: Binary MessagePack representation.
     """
-    if value is None:
-        return b"\xc0"
-    if value is False:
-        return b"\xc2"
-    if value is True:
-        return b"\xc3"
-    if isinstance(value, int):
-        if 0 <= value <= 0x7F:
-            return struct.pack(">B", value)
-        if -32 <= value < 0:
-            return struct.pack(">b", value)
-        if 0 <= value <= 0xFF:
-            return b"\xcc" + struct.pack(">B", value)
-        if 0 <= value <= 0xFFFF:
-            return b"\xcd" + struct.pack(">H", value)
-        if 0 <= value <= 0xFFFFFFFF:
-            return b"\xce" + struct.pack(">I", value)
-        if 0 <= value <= 0xFFFFFFFFFFFFFFFF:
-            return b"\xcf" + struct.pack(">Q", value)
-        if -128 <= value < 0:
-            return b"\xd0" + struct.pack(">b", value)
-        if -32768 <= value < 0:
-            return b"\xd1" + struct.pack(">h", value)
-        if -2147483648 <= value < 0:
-            return b"\xd2" + struct.pack(">i", value)
-        return b"\xd3" + struct.pack(">q", value)
-    if isinstance(value, float):
-        return b"\xcb" + struct.pack(">d", value)
-    if isinstance(value, bytes):
-        n = len(value)
-        if n <= 0xFF:
-            return b"\xc4" + struct.pack(">B", n) + value
-        if n <= 0xFFFF:
-            return b"\xc5" + struct.pack(">H", n) + value
-        return b"\xc6" + struct.pack(">I", n) + value
-    if isinstance(value, str):
-        raw = value.encode("utf-8")
-        n = len(raw)
-        if n <= 31:
-            return struct.pack(">B", 0xA0 | n) + raw
-        if n <= 0xFF:
-            return b"\xd9" + struct.pack(">B", n) + raw
-        if n <= 0xFFFF:
-            return b"\xda" + struct.pack(">H", n) + raw
-        return b"\xdb" + struct.pack(">I", n) + raw
-    if isinstance(value, (list, tuple)):
-        n = len(value)
-        if n <= 15:
-            header = struct.pack(">B", 0x90 | n)
-        elif n <= 0xFFFF:
-            header = b"\xdc" + struct.pack(">H", n)
-        else:
-            header = b"\xdd" + struct.pack(">I", n)
-        return header + b"".join(_pack_msgpack_bytes(item) for item in value)
-    n = len(value)
-    if n <= 15:
-        header = struct.pack(">B", 0x80 | n)
-    elif n <= 0xFFFF:
-        header = b"\xde" + struct.pack(">H", n)
-    else:
-        header = b"\xdf" + struct.pack(">I", n)
-    parts: list[bytes] = [header]
-    for k in sorted(value.keys()):
-        parts.append(_pack_msgpack_bytes(k))
-        parts.append(_pack_msgpack_bytes(value[k]))
-    return b"".join(parts)
+    return pack_msgpack_bytes(value)
 
 
 def _unpack_msgpack_bytes(data: bytes, offset: int = 0) -> tuple[_PackedMsgpackValue, int]:
@@ -1021,197 +677,7 @@ def _unpack_msgpack_bytes(data: bytes, offset: int = 0) -> tuple[_PackedMsgpackV
     Raises:
         ValueError: If the buffer is truncated or contains an invalid marker.
     """
-    if offset >= len(data):
-        raise ValueError("Unexpected end of MessagePack buffer.")
-    marker = data[offset]
-    pos = offset + 1
-
-    if marker <= 0x7F:
-        return marker, pos
-    if marker >= 0xE0:
-        return marker - 256, pos
-    if 0x80 <= marker <= 0x8F:
-        count = marker & 0x0F
-        return _unpack_msgpack_map(data, pos, count)
-    if 0x90 <= marker <= 0x9F:
-        count = marker & 0x0F
-        return _unpack_msgpack_array(data, pos, count)
-    if 0xA0 <= marker <= 0xBF:
-        length = marker & 0x1F
-        end = pos + length
-        if end > len(data):
-            raise ValueError("Truncated fixstr in MessagePack buffer.")
-        return data[pos:end].decode("utf-8"), end
-    if marker == 0xC0:
-        return None, pos
-    if marker == 0xC2:
-        return False, pos
-    if marker == 0xC3:
-        return True, pos
-    if marker == 0xC4:
-        if pos + 1 > len(data):
-            raise ValueError("Truncated bin8 length in MessagePack buffer.")
-        length = data[pos]
-        start = pos + 1
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated bin8 payload in MessagePack buffer.")
-        return data[start:end], end
-    if marker == 0xC5:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated bin16 length in MessagePack buffer.")
-        length = struct.unpack(">H", data[pos : pos + 2])[0]
-        start = pos + 2
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated bin16 payload in MessagePack buffer.")
-        return data[start:end], end
-    if marker == 0xC6:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated bin32 length in MessagePack buffer.")
-        length = struct.unpack(">I", data[pos : pos + 4])[0]
-        start = pos + 4
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated bin32 payload in MessagePack buffer.")
-        return data[start:end], end
-    if marker == 0xCB:
-        if pos + 8 > len(data):
-            raise ValueError("Truncated float64 in MessagePack buffer.")
-        val_f: float = struct.unpack(">d", data[pos : pos + 8])[0]
-        return val_f, pos + 8
-    if marker == 0xCC:
-        if pos + 1 > len(data):
-            raise ValueError("Truncated uint8 in MessagePack buffer.")
-        return data[pos], pos + 1
-    if marker == 0xCD:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated uint16 in MessagePack buffer.")
-        val_u16: int = struct.unpack(">H", data[pos : pos + 2])[0]
-        return val_u16, pos + 2
-    if marker == 0xCE:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated uint32 in MessagePack buffer.")
-        val_u32: int = struct.unpack(">I", data[pos : pos + 4])[0]
-        return val_u32, pos + 4
-    if marker == 0xCF:
-        if pos + 8 > len(data):
-            raise ValueError("Truncated uint64 in MessagePack buffer.")
-        val_u64: int = struct.unpack(">Q", data[pos : pos + 8])[0]
-        return val_u64, pos + 8
-    if marker == 0xD0:
-        if pos + 1 > len(data):
-            raise ValueError("Truncated int8 in MessagePack buffer.")
-        val_i8: int = struct.unpack(">b", data[pos : pos + 1])[0]
-        return val_i8, pos + 1
-    if marker == 0xD1:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated int16 in MessagePack buffer.")
-        val_i16: int = struct.unpack(">h", data[pos : pos + 2])[0]
-        return val_i16, pos + 2
-    if marker == 0xD2:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated int32 in MessagePack buffer.")
-        val_i32: int = struct.unpack(">i", data[pos : pos + 4])[0]
-        return val_i32, pos + 4
-    if marker == 0xD3:
-        if pos + 8 > len(data):
-            raise ValueError("Truncated int64 in MessagePack buffer.")
-        val_i64: int = struct.unpack(">q", data[pos : pos + 8])[0]
-        return val_i64, pos + 8
-    if marker == 0xD9:
-        if pos + 1 > len(data):
-            raise ValueError("Truncated str8 length in MessagePack buffer.")
-        length = data[pos]
-        start = pos + 1
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated str8 payload in MessagePack buffer.")
-        return data[start:end].decode("utf-8"), end
-    if marker == 0xDA:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated str16 length in MessagePack buffer.")
-        length = struct.unpack(">H", data[pos : pos + 2])[0]
-        start = pos + 2
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated str16 payload in MessagePack buffer.")
-        return data[start:end].decode("utf-8"), end
-    if marker == 0xDB:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated str32 length in MessagePack buffer.")
-        length = struct.unpack(">I", data[pos : pos + 4])[0]
-        start = pos + 4
-        end = start + length
-        if end > len(data):
-            raise ValueError("Truncated str32 payload in MessagePack buffer.")
-        return data[start:end].decode("utf-8"), end
-    if marker == 0xDC:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated array16 length in MessagePack buffer.")
-        count = struct.unpack(">H", data[pos : pos + 2])[0]
-        return _unpack_msgpack_array(data, pos + 2, count)
-    if marker == 0xDD:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated array32 length in MessagePack buffer.")
-        count = struct.unpack(">I", data[pos : pos + 4])[0]
-        return _unpack_msgpack_array(data, pos + 4, count)
-    if marker == 0xDE:
-        if pos + 2 > len(data):
-            raise ValueError("Truncated map16 length in MessagePack buffer.")
-        count = struct.unpack(">H", data[pos : pos + 2])[0]
-        return _unpack_msgpack_map(data, pos + 2, count)
-    if marker == 0xDF:
-        if pos + 4 > len(data):
-            raise ValueError("Truncated map32 length in MessagePack buffer.")
-        count = struct.unpack(">I", data[pos : pos + 4])[0]
-        return _unpack_msgpack_map(data, pos + 4, count)
-    raise ValueError(f"Unsupported MessagePack marker: 0x{marker:02x}")
-
-
-def _unpack_msgpack_array(
-    data: bytes, pos: int, count: int
-) -> tuple[list[_PackedMsgpackValue], int]:
-    """Decode ``count`` sequential MessagePack array elements starting at ``pos``.
-
-    Args:
-        data: Full binary MessagePack byte buffer.
-        pos: Starting offset of the first element.
-        count: Number of elements in the array.
-
-    Returns:
-        tuple[list[_PackedMsgpackValue], int]: Decoded list and next byte offset.
-    """
-    items: list[_PackedMsgpackValue] = []
-    curr = pos
-    for _ in range(count):
-        item, curr = _unpack_msgpack_bytes(data, curr)
-        items.append(item)
-    return items, curr
-
-
-def _unpack_msgpack_map(
-    data: bytes,
-    pos: int,
-    count: int,
-) -> tuple[dict[str, _PackedMsgpackValue], int]:
-    """Decode ``count`` key-value pairs from a MessagePack map starting at ``pos``.
-
-    Args:
-        data: Full binary MessagePack byte buffer.
-        pos: Starting offset of the first key.
-        count: Number of key-value entries in the map.
-
-    Returns:
-        tuple[dict[str, _PackedMsgpackValue], int]: Decoded dictionary and next byte offset.
-    """
-    result: dict[str, _PackedMsgpackValue] = {}
-    curr = pos
-    for _ in range(count):
-        key, curr = _unpack_msgpack_bytes(data, curr)
-        val, curr = _unpack_msgpack_bytes(data, curr)
-        result[str(key)] = val
-    return result, curr
+    return raise_orbax_boundary(unpack_msgpack_bytes_result(data, offset))
 
 
 class MsgpackEngine:
@@ -1239,8 +705,7 @@ class MsgpackEngine:
         Returns:
             bytes: Packed binary representation.
         """
-        encoded = _encode_pytree_to_json_value(tree)
-        return _pack_msgpack_bytes(encoded)
+        return raise_orbax_boundary(pack_pytree_bytes_result(tree))
 
     def unpackb(self, data: bytes, *, strict: bool = False) -> PyTree:
         """Unpack binary MessagePack bytes (or legacy ``_MSGPACK_MAGIC`` / JSON bytes) into a PyTree.
@@ -1258,39 +723,12 @@ class MsgpackEngine:
         """
         if not data:
             return None
-        if data.startswith(_MSGPACK_MAGIC):
-            payload = data[len(_MSGPACK_MAGIC) :]
-            try:
-                decoded_legacy: JsonValue = json.loads(payload.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                if strict:
-                    raise ValueError("Invalid legacy _MSGPACK_MAGIC payload.") from exc
-                return None
-            return _decode_json_value_to_pytree(
-                decoded_legacy,
-                preserve_array=self.preserve_array,
-            )
-        mp_err: Exception | None = None
-        try:
-            decoded_mp, end_pos = _unpack_msgpack_bytes(data, 0)
-            if end_pos == len(data):
-                return _decode_json_value_to_pytree(
-                    decoded_mp,
-                    preserve_array=self.preserve_array,
-                )
-            mp_err = ValueError("Trailing bytes in MessagePack buffer.")
-        except (ValueError, UnicodeDecodeError) as exc:
-            mp_err = exc
-        try:
-            decoded_json: JsonValue = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        res = unpack_pytree_bytes_result(data, preserve_array=self.preserve_array)
+        if isinstance(res, Err):
             if strict:
-                raise ValueError(f"Corrupt MessagePack/JSON buffer: {mp_err}") from exc
+                raise_orbax_domain_error(res.error)
             return None
-        return _decode_json_value_to_pytree(
-            decoded_json,
-            preserve_array=self.preserve_array,
-        )
+        return res.value
 
 
 class BarrierSync:
@@ -1316,8 +754,7 @@ class BarrierSync:
         Raises:
             ValueError: If ``timeout`` is negative.
         """
-        if timeout < 0:
-            raise ValueError(f"Barrier timeout must be non-negative, got {timeout}.")
+        _ = raise_orbax_boundary(validate_timeout(timeout, barrier_id=id_str, label="Barrier"))
         _ = (zero_jax.process_index(), zero_jax.process_count())
         self._counts[id_str] = self._counts.get(id_str, 0) + 1
 
@@ -1401,20 +838,25 @@ class GlobalArraySharding:
             jax_mesh = mesh
         elif isinstance(mesh, LogicalMesh):
             axes_items = list(mesh.shape.items())
-            if axes_items:
-                axis_names = tuple(k for k, _ in axes_items)
-                total_devs = 1
-                for _, sz in axes_items:
-                    total_devs *= max(1, sz)
-                base_devs = zero_jax.devices()
-                devs = [base_devs[i % len(base_devs)] for i in range(total_devs)]
-                jax_mesh = JaxMesh(devs, axis_names)
+            axis_names = tuple(k for k, _ in axes_items)
+            total_devs = 1
+            for _, sz in axes_items:
+                total_devs *= max(1, sz)
+            base_devs = zero_jax.devices()
+            devs = [base_devs[i % len(base_devs)] for i in range(total_devs)]
+            jax_mesh = JaxMesh(devs, axis_names)
         raw_spec = mesh_axes if mesh_axes is not None else sharding
         if jax_mesh is not None:
             if isinstance(raw_spec, JaxPartitionSpec):
                 spec_obj = raw_spec
             elif isinstance(raw_spec, PartitionSpec):
-                spec_obj = JaxPartitionSpec(*raw_spec.axes)
+                jax_axes: list[str | tuple[str, ...] | None] = [
+                    ax
+                    if (isinstance(ax, str) or ax is None)
+                    else (tuple(str(s) for s in ax) if isinstance(ax, (list, tuple)) else str(ax))
+                    for ax in raw_spec.axes
+                ]
+                spec_obj = JaxPartitionSpec(*jax_axes)
             elif isinstance(raw_spec, str):
                 spec_obj = JaxPartitionSpec(raw_spec)
             elif isinstance(raw_spec, Sequence):
@@ -1496,19 +938,20 @@ class GlobalArraySharding:
                     factor = max(1, mesh_shape.get(axis_spec, 1))
                     sharded_axes.append((idx, factor))
                     spec_hosts *= factor
-                elif axis_spec is not None:
+                elif isinstance(axis_spec, (list, tuple)):
                     axis_factor = 1
                     for axis_name in axis_spec:
-                        axis_factor *= max(1, mesh_shape.get(axis_name, 1))
+                        axis_factor *= max(1, mesh_shape.get(str(axis_name), 1))
                     sharded_axes.append((idx, axis_factor))
                     spec_hosts *= axis_factor
 
         effective_hosts = max(num_hosts, spec_hosts) if sharded_axes else num_hosts
-        if effective_hosts <= 0 or host_id < 0 or host_id >= effective_hosts:
-            raise ValueError(f"Invalid host_id={host_id} for num_hosts={effective_hosts}.")
+        rank_pair = raise_orbax_boundary(validate_host_topology(host_id, effective_hosts))
+        validated_host = int(rank_pair[0])
+        validated_total = int(rank_pair[1])
         if array is None:
             return None
-        if effective_hosts == 1 and not sharded_axes:
+        if validated_total == 1 and not sharded_axes:
             return self.apply_sharding(
                 array,
                 sharding=sharding,
@@ -1517,7 +960,7 @@ class GlobalArraySharding:
             )
 
         if not sharded_axes:
-            sharded_axes = [(0, effective_hosts)]
+            sharded_axes = [(0, validated_total)]
 
         def _apply_multi_axis_slice(seq: PyTree) -> PyTree:
             """Slice ``seq`` across all partitioned axes using row-major host coordinates.
@@ -1529,7 +972,7 @@ class GlobalArraySharding:
                 PyTree: Multi-axis sliced sequence.
             """
             coords: list[tuple[int, int, int]] = []
-            rem = host_id
+            rem = validated_host
             for axis_idx, factor in reversed(sharded_axes):
                 coords.append((axis_idx, rem % factor, factor))
                 rem //= max(1, factor)
@@ -1576,7 +1019,7 @@ class GlobalArraySharding:
                         if isinstance(sliced_data, (int, float, bool, list, tuple))
                         else 0.0
                     )
-                    return as_tensor_obj(
+                    return ensure_tensor(
                         compiler_ops.asarray(
                             raw_ct,
                             dtype=resolve_compiler_dtype(str(array.dtype)),

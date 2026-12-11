@@ -7,17 +7,21 @@ from collections.abc import Mapping
 
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_ir import PartitionSpec
-from zero_flax.nnx.module import (
-    GraphDef as FlaxGraphDef,
-    Module as FlaxModule,
-    merge as _flax_merge,
-    split as _flax_split,
-)
+from zero_flax.nnx.module import GraphDef as FlaxGraphDef
+from zero_flax.nnx.module import Module as FlaxModule
+from zero_flax.nnx.module import merge as _flax_merge
+from zero_flax.nnx.module import split as _flax_split
 from zero_jax import numpy as jnp
 
+from zero_orbax._algebra import (
+    JSON_METADATA_BYTES_CODEC,
+    HandlerRegistryDomainFault,
+    ShapeDTypeRestoreDomainFault,
+    raise_orbax_domain_error,
+)
 from zero_orbax._checkpoint.args_lib import (
-    _ArrayRestoreArgsWrapperCls,
     _CATALOG,
+    _ArrayRestoreArgsWrapperCls,
     _CheckpointArgsBase,
     _CompositeArgsCls,
     _ProtoRestoreArgsCls,
@@ -56,6 +60,7 @@ from zero_orbax.core import (
 )
 from zero_orbax.types import (
     ArrayMetadataValidatorProtocol,
+    CheckpointMetadataStoreProtocol,
     CheckpointStateDict,
     CompositeOptions,
     FlaxStateProtocol,
@@ -73,11 +78,11 @@ from zero_orbax.types import (
     PyTreeMetadataOptions,
     TypeHandlerRegistryProtocol,
     array_to_nested_list,
-    infer_array_shape as _infer_array_shape,
     is_array_protocol,
     is_pytree_dict,
     is_pytree_mapping,
 )
+from zero_orbax.types import infer_array_shape as _infer_array_shape
 
 
 class CheckpointHandler:
@@ -117,7 +122,7 @@ class CheckpointHandler:
             meta: dict[str, JsonValue] = {"directory": str(directory)}
             AtomicWrite().atomic_write_bytes(
                 f"{key}/_orbax_metadata.json",
-                json.dumps(meta).encode("utf-8"),
+                JSON_METADATA_BYTES_CODEC.encode(meta),
             )
 
     def restore(
@@ -188,7 +193,7 @@ class CheckpointHandler:
             self._last_metadata = meta
             AtomicWrite().atomic_write_bytes(
                 f"{key}/_orbax_metadata.json",
-                json.dumps(meta).encode("utf-8"),
+                JSON_METADATA_BYTES_CODEC.encode(meta),
             )
 
     def close(self) -> None:
@@ -334,18 +339,33 @@ class ArrayCheckpointHandler(AsyncCheckpointHandler):
                     if active_restore_args.strict and expected_shape is not None:
                         actual_shape = _infer_array_shape(restored)
                         if actual_shape != expected_shape:
-                            raise ValueError(
-                                f"Strict shape mismatch in ArrayCheckpointHandler: expected "
-                                f"{expected_shape}, got {actual_shape}."
+                            raise_orbax_domain_error(
+                                ShapeDTypeRestoreDomainFault(
+                                    expected_shape=expected_shape,
+                                    actual_shape=actual_shape,
+                                    expected_dtype=None,
+                                    actual_dtype=None,
+                                    detail=(
+                                        f"Strict shape mismatch in ArrayCheckpointHandler: expected "
+                                        f"{expected_shape}, got {actual_shape}."
+                                    ),
+                                )
                             )
                     if (
                         active_restore_args.mesh is not None
                         and active_restore_args.mesh_axes is not None
                     ):
-                        pspec = (
-                            active_restore_args.mesh_axes
-                            if not isinstance(active_restore_args.mesh_axes, (list, tuple))
-                            else PartitionSpec(axes=tuple(active_restore_args.mesh_axes))
+                        from zero_jax.sharding import PartitionSpec as JaxPartitionSpec
+
+                        raw_ma = active_restore_args.mesh_axes
+                        pspec: PartitionSpec | JaxPartitionSpec = (
+                            raw_ma
+                            if isinstance(raw_ma, (PartitionSpec, JaxPartitionSpec))
+                            else (
+                                PartitionSpec(axes=(raw_ma,))
+                                if isinstance(raw_ma, str)
+                                else PartitionSpec(axes=tuple(raw_ma))
+                            )
                         )
                         restored = GlobalArraySharding().get_local_shard(
                             restored,
@@ -402,6 +422,8 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
         array_metadata_validator: ArrayMetadataValidatorProtocol | None = None,
         enable_pinned_host_transfer: bool | None = None,
         is_prioritized_key_fn: IsPrioritizedKeyFn | None = None,
+        copy_device_arrays_for_async_transfer: bool = False,
+        metadata_manager: CheckpointMetadataStoreProtocol | None = None,
     ) -> None:
         """Initialize the BasePyTreeCheckpointHandler.
 
@@ -420,6 +442,8 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
             array_metadata_validator: Optional ``ArrayMetadataValidatorProtocol``. Defaults to None.
             enable_pinned_host_transfer: Whether to use pinned host memory transfers. Defaults to None.
             is_prioritized_key_fn: Optional callback prioritizing specific key paths. Defaults to None.
+            copy_device_arrays_for_async_transfer: Whether to copy device arrays before async host transfer. Defaults to False.
+            metadata_manager: Optional ``CheckpointMetadataStoreProtocol`` managing step metadata. Defaults to None.
         """
         super().__init__()
         self.save_concurrent_bytes = save_concurrent_bytes
@@ -436,6 +460,8 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
         self.array_metadata_validator = array_metadata_validator
         self.enable_pinned_host_transfer = enable_pinned_host_transfer
         self.is_prioritized_key_fn = is_prioritized_key_fn
+        self.copy_device_arrays_for_async_transfer = copy_device_arrays_for_async_transfer
+        self.metadata_manager = metadata_manager
 
     def _pack_pytree(self, node: PyTree) -> PyTree:
         """Pack rich ecosystem PyTree nodes into tagged serializable dictionaries.
@@ -780,6 +806,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
         array_metadata_validator: ArrayMetadataValidatorProtocol | None = None,
         enable_pinned_host_transfer: bool | None = None,
         is_prioritized_key_fn: IsPrioritizedKeyFn | None = None,
+        copy_device_arrays_for_async_transfer: bool = False,
     ) -> None:
         """Initialize the PyTreeCheckpointHandler.
 
@@ -800,6 +827,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             array_metadata_validator: Optional ``ArrayMetadataValidatorProtocol``. Defaults to None.
             enable_pinned_host_transfer: Whether to enable pinned host memory transfer. Defaults to None.
             is_prioritized_key_fn: Optional key prioritization function. Defaults to None.
+            copy_device_arrays_for_async_transfer: Whether to copy device arrays before async host transfer. Defaults to False.
         """
         resolved_mp = multiprocessing_options or MultiprocessingOptions(primary_host=primary_host)
         super().__init__(
@@ -813,6 +841,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             array_metadata_validator=array_metadata_validator,
             enable_pinned_host_transfer=enable_pinned_host_transfer,
             is_prioritized_key_fn=is_prioritized_key_fn,
+            copy_device_arrays_for_async_transfer=copy_device_arrays_for_async_transfer,
         )
         self.aggregate_filename = aggregate_filename
         self.primary_host = primary_host
@@ -957,7 +986,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
                 meta["save_args"] = save_args_meta
             AtomicWrite().atomic_write_bytes(
                 f"{key}/_orbax_metadata.json",
-                json.dumps(meta).encode("utf-8"),
+                JSON_METADATA_BYTES_CODEC.encode(meta),
             )
 
     def restore(
@@ -1510,7 +1539,13 @@ class CheckpointHandlerRegistry:
         )
         key = (item, resolved_args_cls)
         if key in self._entries and not override:
-            raise ValueError(f"Handler already registered for {key}.")
+            raise_orbax_domain_error(
+                HandlerRegistryDomainFault(
+                    item_name=item,
+                    args_type=resolved_args_cls.__name__ if resolved_args_cls is not None else None,
+                    detail=f"Handler already registered for {key}.",
+                )
+            )
         if handler is None:
             return
         handler_inst = handler() if isinstance(handler, type) else handler

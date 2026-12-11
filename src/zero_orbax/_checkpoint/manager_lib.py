@@ -7,9 +7,17 @@ import datetime
 import json
 from collections.abc import Container, Mapping, Sequence
 from types import TracebackType
-from typing import Literal
-from typing_extensions import TypeAlias
+from typing import Literal, TypeAlias
 
+from zero_orbax._algebra import (
+    PROTECTED_STEPS_MONOID,
+    ManagerOptionsDomainFault,
+    StepDirectoryDomainFault,
+    raise_orbax_boundary,
+    raise_orbax_domain_error,
+    validate_positive_interval_steps,
+    validate_retention_count,
+)
 from zero_orbax._checkpoint.args_lib import _CheckpointArgsBase, _CompositeArgsCls, args
 from zero_orbax._checkpoint.checkpointer_lib import (
     AbstractCheckpointer,
@@ -96,28 +104,39 @@ class CheckpointManagerOptions:
         )
         if self.single_host_load_and_broadcast and self.step_name_format is not None:
             if not step_name_format_shlb:
-                raise ValueError(
-                    "`CheckpointManagerOptions.single_host_load_and_broadcast=True` requires "
-                    "`step_name_format.single_host_load_and_broadcast` to be set to True."
+                raise_orbax_domain_error(
+                    ManagerOptionsDomainFault(
+                        option_name="single_host_load_and_broadcast",
+                        detail=(
+                            "`CheckpointManagerOptions.single_host_load_and_broadcast=True` requires "
+                            "`step_name_format.single_host_load_and_broadcast` to be set to True."
+                        ),
+                    )
                 )
         if step_name_format_shlb and not self.single_host_load_and_broadcast:
-            raise ValueError(
-                "`step_name_format.single_host_load_and_broadcast=True` but "
-                "`CheckpointManagerOptions.single_host_load_and_broadcast=False`."
+            raise_orbax_domain_error(
+                ManagerOptionsDomainFault(
+                    option_name="single_host_load_and_broadcast",
+                    detail=(
+                        "`step_name_format.single_host_load_and_broadcast=True` but "
+                        "`CheckpointManagerOptions.single_host_load_and_broadcast=False`."
+                    ),
+                )
             )
         if self.best_mode not in ("min", "max"):
-            raise ValueError(
-                "`CheckpointManagerOptions.best_mode` must be one of None, 'min' or 'max'. "
-                f"Got {self.best_mode}."
+            raise_orbax_domain_error(
+                ManagerOptionsDomainFault(
+                    option_name="best_mode",
+                    detail=(
+                        "`CheckpointManagerOptions.best_mode` must be one of None, 'min' or 'max'. "
+                        f"Got {self.best_mode}."
+                    ),
+                )
             )
-        if (
-            self.preservation_policy is None
-            and self.max_to_keep is not None
-            and self.max_to_keep < 0
-        ):
-            raise ValueError("Setting of `max_to_keep` must be None or non-negative.")
-        if self.save_interval_steps <= 0 and not self.read_only:
-            raise ValueError("save_interval_steps must be positive")
+        if self.preservation_policy is None and self.max_to_keep is not None:
+            _ = raise_orbax_boundary(validate_retention_count(self.max_to_keep))
+        if not self.read_only:
+            _ = raise_orbax_boundary(validate_positive_interval_steps(self.save_interval_steps))
         if self.read_only:
             if self.save_interval_steps > 0:
                 self.save_interval_steps = 0
@@ -141,7 +160,12 @@ class CheckpointManagerOptions:
             if self.should_save_fn is not None:
                 self.should_save_fn = None
         if self.todelete_subdir is not None and self.todelete_full_path is not None:
-            raise ValueError("todelete_subdir and todelete_full_path both cannot be set togther")
+            raise_orbax_domain_error(
+                ManagerOptionsDomainFault(
+                    option_name="todelete_subdir/todelete_full_path",
+                    detail="todelete_subdir and todelete_full_path both cannot be set togther",
+                )
+            )
         if self.preservation_policy is None and self.should_keep_fn is not None:
             self.keep_period = None
         if isinstance(self.save_on_steps, (list, tuple, set, frozenset)):
@@ -632,28 +656,32 @@ class CheckpointManager(AbstractCheckpointManager):
         Returns:
             set[int]: Protected step numbers.
         """
-        protected: set[int] = set()
+        rule_sets: list[frozenset[int]] = []
         if opts.preservation_policy is not None:
             preserved = opts.preservation_policy.should_preserve(self.steps)
-            protected.update(preserved)
+            rule_sets.append(frozenset(preserved))
         if opts.keep_period is not None and opts.keep_period > 0:
-            for s in self.steps:
-                if s % opts.keep_period == 0:
-                    protected.add(s)
+            rule_sets.append(frozenset(s for s in self.steps if s % opts.keep_period == 0))
         if opts.keep_time_interval is not None:
             default_epoch = datetime.datetime.now(tz=datetime.timezone.utc)
             last_kept_time: datetime.datetime | None = None
+            time_kept: set[int] = set()
             for s in self.steps:
                 ts = self._step_timestamps.get(s, default_epoch)
                 if last_kept_time is None or (ts - last_kept_time) >= opts.keep_time_interval:
-                    protected.add(s)
+                    time_kept.add(s)
                     last_kept_time = ts
+            rule_sets.append(frozenset(time_kept))
         if opts.should_keep_fn is not None:
             default_now = datetime.datetime.now(tz=datetime.timezone.utc)
-            for s in self.steps:
-                step_ts = self._step_timestamps.get(s, default_now)
-                if opts.should_keep_fn(s, step_ts):
-                    protected.add(s)
+            should_keep_fn = opts.should_keep_fn
+            rule_sets.append(
+                frozenset(
+                    s
+                    for s in self.steps
+                    if should_keep_fn(s, self._step_timestamps.get(s, default_now))
+                )
+            )
         if opts.best_fn is not None and opts.max_to_keep is not None:
             best_fn = opts.best_fn
             scored = [
@@ -663,13 +691,10 @@ class CheckpointManager(AbstractCheckpointManager):
                 key=lambda pair: pair[0],
                 reverse=(opts.best_mode != "min"),
             )
-            for _, s in scored[: opts.max_to_keep]:
-                protected.add(s)
+            rule_sets.append(frozenset(s for _, s in scored[: opts.max_to_keep]))
             if opts.keep_checkpoints_without_metrics:
-                for s in self.steps:
-                    if s not in self._step_metrics:
-                        protected.add(s)
-        return protected
+                rule_sets.append(frozenset(s for s in self.steps if s not in self._step_metrics))
+        return set(PROTECTED_STEPS_MONOID.mconcat(rule_sets))
 
     def _remove_step_storage(self, step_num: int) -> None:
         """Delete or move to ``todelete_subdir`` / ``todelete_full_path`` the directory for ``step_num``.
@@ -723,7 +748,13 @@ class CheckpointManager(AbstractCheckpointManager):
             ValueError: If ``options.read_only`` is True.
         """
         if self.options is not None and self.options.read_only:
-            raise ValueError("Cannot save checkpoint in read_only mode.")
+            raise_orbax_domain_error(
+                StepDirectoryDomainFault(
+                    step=step,
+                    directory=str(self.directory or ""),
+                    detail="Cannot save checkpoint in read_only mode.",
+                )
+            )
         if not force and not self.should_save(step):
             return False
 
@@ -884,16 +915,34 @@ class CheckpointManager(AbstractCheckpointManager):
         target_step = self.latest if step is None else step
         base_dir = directory if directory is not None else self.directory
         if target_step is None:
-            raise ValueError(f"Checkpoint for step {step} not found.")
+            raise_orbax_domain_error(
+                StepDirectoryDomainFault(
+                    step=step,
+                    directory=str(base_dir or ""),
+                    detail=f"Checkpoint for step {step} not found.",
+                )
+            )
         if base_dir is not None:
             step_dir = self._step_dir(target_step, base_dir=base_dir)
             if target_step not in self.checkpoints and not FileSystemIO().exists(step_dir):
-                raise ValueError(f"Checkpoint for step {step} not found.")
+                raise_orbax_domain_error(
+                    StepDirectoryDomainFault(
+                        step=step,
+                        directory=step_dir,
+                        detail=f"Checkpoint for step {step} not found.",
+                    )
+                )
             from_disk = self._restore_step_from_disk(step_dir, items, args, restore_kwargs)
             if from_disk is not None:
                 return from_disk
         elif target_step not in self.checkpoints:
-            raise ValueError(f"Checkpoint for step {step} not found.")
+            raise_orbax_domain_error(
+                StepDirectoryDomainFault(
+                    step=step,
+                    directory="",
+                    detail=f"Checkpoint for step {step} not found.",
+                )
+            )
         stored = self.checkpoints.get(target_step)
         return stored if stored is not None else items
 

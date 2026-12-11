@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
+from ml_switcheroo_ir import Err
+
+from zero_orbax._algebra import (
+    JSON_METADATA_BYTES_CODEC,
+    StoragePathDomainFault,
+    raise_orbax_domain_error,
+)
 from zero_orbax._checkpoint.future_lib import Future
 from zero_orbax._checkpoint.handlers_lib import (
     CompositeCheckpointHandler,
@@ -12,6 +18,55 @@ from zero_orbax._checkpoint.handlers_lib import (
 )
 from zero_orbax.core import AtomicWrite, FileSystemIO
 from zero_orbax.types import JsonValue, PathLike, PyTree, is_pytree_dict
+
+
+def _prepare_v1_target_path(
+    io: FileSystemIO,
+    path: PathLike,
+    *,
+    overwrite: bool,
+    operation: str,
+) -> None:
+    """Validate target directory overwrite policy before writing a v1 checkpoint.
+
+    Args:
+        io: Active ``FileSystemIO`` handler.
+        path: Target checkpoint directory path.
+        overwrite: Whether existing checkpoint contents may be overwritten.
+        operation: Operation name recorded in domain error metadata.
+
+    Raises:
+        ValueError: If ``path`` exists and ``overwrite`` is ``False``.
+    """
+    if io.exists(path):
+        if not overwrite:
+            raise_orbax_domain_error(
+                StoragePathDomainFault(
+                    path=str(path),
+                    operation=operation,
+                    is_missing=False,
+                    detail=f"Checkpoint path '{path}' already exists and overwrite=False.",
+                )
+            )
+        io.remove(path)
+
+
+def _write_v1_custom_metadata(
+    path: PathLike,
+    custom_metadata: Mapping[str, JsonValue] | None,
+) -> None:
+    """Persist optional v1 ``_custom_metadata.json`` via ``JSON_METADATA_BYTES_CODEC``.
+
+    Args:
+        path: Checkpoint directory path.
+        custom_metadata: Optional custom metadata mapping to persist.
+    """
+    if custom_metadata is not None:
+        meta_file = f"{str(path).rstrip('/')}/_custom_metadata.json"
+        AtomicWrite().atomic_write_bytes(
+            meta_file,
+            JSON_METADATA_BYTES_CODEC.encode(dict(custom_metadata)),
+        )
 
 
 class v1:
@@ -25,7 +80,7 @@ class v1:
         overwrite: bool = False,
         custom_metadata: Mapping[str, JsonValue] | None = None,
     ) -> None:
-        """Synchronously save a PyTree to ``path`` using the v1 functional interface.
+        """Save a PyTree synchronously to ``path`` using the v1 functional interface.
 
         Args:
             path: Target checkpoint directory path.
@@ -37,19 +92,11 @@ class v1:
             ValueError: If ``path`` already exists and ``overwrite=False``.
         """
         io = FileSystemIO()
-        if io.exists(path):
-            if not overwrite:
-                raise ValueError(f"Checkpoint path '{path}' already exists and overwrite=False.")
-            io.remove(path)
+        _prepare_v1_target_path(io, path, overwrite=overwrite, operation="save_pytree")
         handler = PyTreeCheckpointHandler()
         handler.save(path, pytree)
         handler.finalize(path)
-        if custom_metadata is not None:
-            meta_file = f"{str(path).rstrip('/')}/_custom_metadata.json"
-            AtomicWrite().atomic_write_bytes(
-                meta_file,
-                json.dumps(dict(custom_metadata)).encode("utf-8"),
-            )
+        _write_v1_custom_metadata(path, custom_metadata)
 
     @staticmethod
     def save_pytree_async(
@@ -74,10 +121,7 @@ class v1:
             ValueError: If ``path`` already exists and ``overwrite=False``.
         """
         io = FileSystemIO()
-        if io.exists(path):
-            if not overwrite:
-                raise ValueError(f"Checkpoint path '{path}' already exists and overwrite=False.")
-            io.remove(path)
+        _prepare_v1_target_path(io, path, overwrite=overwrite, operation="save_pytree_async")
         handler = PyTreeCheckpointHandler()
         sub_futures = handler.async_save(path, pytree) or []
 
@@ -85,12 +129,7 @@ class v1:
             """Finalize all PyTree handler futures and write custom metadata."""
             for sf in sub_futures:
                 sf.result()
-            if custom_metadata is not None:
-                meta_file = f"{str(path).rstrip('/')}/_custom_metadata.json"
-                AtomicWrite().atomic_write_bytes(
-                    meta_file,
-                    json.dumps(dict(custom_metadata)).encode("utf-8"),
-                )
+            _write_v1_custom_metadata(path, custom_metadata)
 
         return Future(result=None, commit_callback=_commit)
 
@@ -130,19 +169,11 @@ class v1:
             ValueError: If ``path`` already exists and ``overwrite=False``.
         """
         io = FileSystemIO()
-        if io.exists(path):
-            if not overwrite:
-                raise ValueError(f"Checkpoint path '{path}' already exists and overwrite=False.")
-            io.remove(path)
+        _prepare_v1_target_path(io, path, overwrite=overwrite, operation="save_checkpointables")
         comp_handler = CompositeCheckpointHandler(*checkpointables.keys())
         comp_handler.save(path, dict(checkpointables))
         comp_handler.finalize(path)
-        if custom_metadata is not None:
-            meta_file = f"{str(path).rstrip('/')}/_custom_metadata.json"
-            AtomicWrite().atomic_write_bytes(
-                meta_file,
-                json.dumps(dict(custom_metadata)).encode("utf-8"),
-            )
+        _write_v1_custom_metadata(path, custom_metadata)
 
     @staticmethod
     def load_checkpointables(
@@ -170,14 +201,16 @@ class v1:
             path: Source checkpoint directory path.
 
         Returns:
-            dict[str, JsonValue] | None: Custom metadata dictionary, or None if not present.
+            dict[str, JsonValue] | None: Custom metadata dictionary, or None if not present or invalid.
         """
         meta_file = f"{str(path).rstrip('/')}/_custom_metadata.json"
         raw = FileSystemIO().read(meta_file)
         if not raw:
             return None
-        parsed: dict[str, JsonValue] = json.loads(raw.decode("utf-8"))
-        return parsed
+        decoded = JSON_METADATA_BYTES_CODEC.decode(raw)
+        if isinstance(decoded, Err):
+            return None
+        return decoded.value
 
 
 save_pytree = v1.save_pytree

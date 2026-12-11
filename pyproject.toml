@@ -30,22 +30,19 @@ source = ["src/zero_orbax", "scripts"]
 fail_under = 100
 show_missing = true
 exclude_lines = [
-    'pragma: no cover',
     'if __name__ == .__main__.:',
-    'if TYPE_CHECKING:',
+    '@abstractmethod',
     '\.\.\.',
 ]
 
 [tool.pytest.ini_options]
 pythonpath = [
+    ".",
     "src",
     "../zero-chex/src",
     "../zero-flax/src",
-    "../zero-grain/src",
     "../zero-optax/src",
     "../zero-jax/src",
-    "../ml-switcheroo-ir/src",
-    "../ml-switcheroo-compiler/src",
 ]
 addopts = "--cov=src/zero_orbax --cov=scripts --cov-branch --cov-report=term-missing --cov-fail-under=100"
 
@@ -54,8 +51,24 @@ target-version = "py310"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "D"]
-ignore = ["E501", "D203", "D213"]
+select = [
+    "E",
+    "F",
+    "UP",
+    "B",
+    "I",
+    "D100",
+    "D101",
+    "D102",
+    "D103",
+    "D104",
+    "D105",
+    "D107",
+    "D401",
+    "D417",
+    "ANN",
+]
+ignore = ["E501", "D203", "D213", "UP007"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -67,10 +80,14 @@ ignore-magic = false
 ignore-module = false
 ignore-private = false
 ignore-semiprivate = false
+ignore-nested-functions = false
 ignore-nested-classes = false
+ignore-property-decorators = false
+ignore-setters = false
 ignore-overloaded-functions = true
 fail-under = 100
 verbose = 2
+exclude = ["setup.py", "docs", "build", "dist", ".venv", ".git"]
 
 [tool.mypy]
 python_version = "3.10"
@@ -78,11 +95,8 @@ mypy_path = [
     "src",
     "../zero-chex/src",
     "../zero-flax/src",
-    "../zero-grain/src",
     "../zero-optax/src",
     "../zero-jax/src",
-    "../ml-switcheroo-ir/src",
-    "../ml-switcheroo-compiler/src",
 ]
 files = ["src", "tests", "scripts"]
 plugins = ["pydantic.mypy"]
@@ -97,7 +111,9 @@ disallow_untyped_decorators = true
 no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+warn_no_return = true
 warn_return_any = true
+warn_unused_configs = true
 warn_unreachable = true
 strict_equality = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -117,28 +133,33 @@ disallow_subclassing_any = false
 
 [[tool.mypy.overrides]]
 module = [
-    "zero_chex",
-    "zero_chex.*",
-    "zero_flax",
-    "zero_flax.*",
-    "zero_grain",
-    "zero_grain.*",
-    "zero_optax",
-    "zero_optax.*",
-    "zero_jax",
-    "zero_jax.*",
-]
-follow_imports = "silent"
-
-[[tool.mypy.overrides]]
-module = [
     "absl.*",
-    "ml_switcheroo_ir.*",
-    "ml_switcheroo_compiler.*",
     "ml_ecosystem_snapshots.*",
+    "ml_switcheroo_compiler",
+    "ml_switcheroo_compiler.*",
     "pytest",
 ]
 ignore_missing_imports = true
 follow_imports = "skip"
-follow_imports_for_stubs = true
 disable_error_code = ["import-untyped"]
+
+[[tool.mypy.overrides]]
+module = [
+    "zero_chex",
+    "zero_chex.*",
+    "zero_flax",
+    "zero_flax.*",
+    "zero_optax",
+    "zero_optax.*",
+    "zero_jax",
+    "zero_jax.*",
+    "ml_switcheroo_ir",
+    "ml_switcheroo_ir.*",
+    "ml_switcheroo_compiler.contracts",
+    "ml_switcheroo_compiler.contracts.*",
+    "ml_switcheroo_compiler.core.device",
+    "ml_switcheroo_compiler.core.dtype",
+    "ml_switcheroo_compiler.core.errors",
+]
+follow_imports = "silent"
+disallow_any_explicit = false

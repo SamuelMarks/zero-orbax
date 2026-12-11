@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TypeVar
-from typing_extensions import TypeAlias
+from typing import TypeAlias, TypeVar
 
 from zero_orbax._checkpoint.type_handlers_lib import ArrayRestoreArgs, RestoreArgs, SaveArgs
 from zero_orbax.types import PyTree
@@ -92,16 +91,13 @@ class _ArgsHandlerCatalog:
         target_cls: type = (
             handler_or_cls if isinstance(handler_or_cls, type) else type(handler_or_cls)
         )
-        from zero_orbax._checkpoint.handlers_lib import (
-            CheckpointHandler,
-            PyGrainCheckpointHandler,
-        )
+        from zero_orbax._checkpoint.handlers_lib import PyGrainCheckpointHandler
 
-        if target_cls is not PyGrainCheckpointHandler and issubclass(target_cls, CheckpointHandler):
-            import zero_grain
-
-            if issubclass(target_cls, zero_grain.PyGrainCheckpointHandler):
-                return PyGrainCheckpointHandler
+        if target_cls is not PyGrainCheckpointHandler and target_cls.__name__ in (
+            "PyGrainCheckpointHandler",
+            "GrainCheckpointHandler",
+        ):
+            return PyGrainCheckpointHandler
         return target_cls
 
     def get_args_cls(

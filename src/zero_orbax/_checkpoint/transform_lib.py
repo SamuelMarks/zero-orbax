@@ -8,7 +8,8 @@ from collections.abc import Callable, Mapping, Sequence
 
 from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor, as_tensor_obj
+from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
+from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import DType
 from zero_flax.nnx.rnglib import RngCount, RngKey
 from zero_flax.nnx.state import State as FlaxState
@@ -17,24 +18,26 @@ from zero_flax.nnx.variables import (
     Cache,
     Intermediate,
     LoRAParam,
-    OptState as FlaxOptState,
     OptVariable,
     Param,
     Rng,
     RngState,
-    Variable as FlaxVariable,
     VariableBase,
     VariableValue,
 )
+from zero_flax.nnx.variables import OptState as FlaxOptState
+from zero_flax.nnx.variables import Variable as FlaxVariable
 from zero_flax.types import MetadataValue
 from zero_jax import numpy as jnp
+from zero_jax.numpy.lax_numpy import _to_tensor as _jax_to_tensor
 
+from zero_orbax._algebra import merge_trees_result, raise_orbax_boundary
 from zero_orbax._checkpoint.type_handlers_lib import ArrayRestoreArgs, RestoreArgs, SaveArgs
 from zero_orbax.core import (
     GlobalArraySharding,
     SerializedArray,
-    resolve_compiler_dtype as _resolve_compiler_dtype,
 )
+from zero_orbax.core import resolve_compiler_dtype as _resolve_compiler_dtype
 from zero_orbax.types import (
     ArrayProtocol,
     FlaxStateProtocol,
@@ -86,7 +89,11 @@ def _instantiate_flax_variable(
         count_val = int(val) if isinstance(val, (int, float, bool)) else 0
         return RngCount(count_val, **meta)
     if var_type == "RngKey":
-        key_val = val if isinstance(val, jnp.ndarray) else jnp.asarray(0)
+        key_val = (
+            val
+            if isinstance(val, jnp.ndarray)
+            else jnp.ndarray(ensure_tensor(compiler_ops.asarray(0, dtype=CompilerDType.int32)))
+        )
         return RngKey(key_val, **meta)
     cls_map: dict[str, type[FlaxVariable[VariableValue]]] = {
         "Param": Param,
@@ -246,7 +253,7 @@ def _unpack_optax_node(
     optax_factory = _get_optax_state_factories().get(cls_name)
     if optax_factory is not None:
         return optax_factory(unpacked_vals)
-    return {f: v for f, v in zip(field_names, unpacked_vals)}
+    return {f: v for f, v in zip(field_names, unpacked_vals, strict=False)}
 
 
 def _coerce_flax_variable_value(val: PyTree) -> VariableValue:
@@ -301,7 +308,7 @@ def _reconstruct_array_leaf(
     resolved_dt = _resolve_compiler_dtype(dtype_str)
     raw_input = data if isinstance(data, (int, float, bool, list, tuple)) else 0.0
     if isinstance(template, CompilerTensor) or (template is None and array_kind == "tensor"):
-        return as_tensor_obj(compiler_ops.asarray(raw_input, dtype=resolved_dt))
+        return ensure_tensor(compiler_ops.asarray(raw_input, dtype=resolved_dt))
     if isinstance(template, SerializedArray) or (
         template is None and array_kind == "serialized_array"
     ):
@@ -418,7 +425,7 @@ def _apply_save_args_tree(item: PyTree, save_args_tree: PyTree) -> PyTree:
             nested = array_to_nested_list(item)
             raw_in = nested if isinstance(nested, (int, float, bool, list, tuple)) else 0.0
             if isinstance(item, CompilerTensor):
-                return as_tensor_obj(compiler_ops.asarray(raw_in, dtype=resolved_dt))
+                return ensure_tensor(compiler_ops.asarray(raw_in, dtype=resolved_dt))
             if isinstance(item, SerializedArray):
                 return SerializedArray(data=nested, shape=item.shape, dtype=resolved_dt.name)
             return jnp.reshape(jnp.asarray(raw_in, dtype=resolved_dt), item.shape)
@@ -480,12 +487,10 @@ def _apply_restore_args_tree(restored: PyTree, restore_args_tree: PyTree) -> PyT
         coerced_inner = _apply_restore_args_tree(restored.value, restore_args_tree)
         return restored.replace(value=_coerce_flax_variable_value(coerced_inner))
     if isinstance(restore_args_tree, ArrayRestoreArgs) and is_array_protocol(restored):
-        from zero_chex._src.asserts.tensors import (
-            assert_shape as _chex_assert_shape,
-            assert_type as _chex_assert_type,
-        )
+        from zero_chex._src.asserts.tensors import assert_shape as _chex_assert_shape
+        from zero_chex._src.asserts.tensors import assert_type as _chex_assert_type
 
-        restored_arr: ArrayProtocol = restored
+        restored_arr: ArrayProtocol | jnp.ndarray = restored
         expected_shape = (
             restore_args_tree.shape
             if restore_args_tree.shape is not None
@@ -499,7 +504,11 @@ def _apply_restore_args_tree(restored: PyTree, restore_args_tree: PyTree) -> PyT
             raw_in = (
                 nested_data if isinstance(nested_data, (int, float, bool, list, tuple)) else 0.0
             )
-            restored_arr = jnp.reshape(jnp.asarray(raw_in, dtype=resolved_dt), restored_arr.shape)
+            restored_arr = jnp.ndarray(
+                _jax_to_tensor(
+                    jnp.reshape(jnp.asarray(raw_in, dtype=resolved_dt), restored_arr.shape)
+                )
+            )
             if restore_args_tree.strict:
                 _chex_assert_type(restored_arr, resolved_dt)
         if (
@@ -512,9 +521,16 @@ def _apply_restore_args_tree(restored: PyTree, restore_args_tree: PyTree) -> PyT
                 raw_arr = (
                     nested_arr if isinstance(nested_arr, (int, float, bool, list, tuple)) else 0.0
                 )
-                restored_arr = jnp.reshape(
-                    jnp.asarray(raw_arr, dtype=_resolve_compiler_dtype(str(restored_arr.dtype))),
-                    restored_arr.shape,
+                restored_arr = jnp.ndarray(
+                    _jax_to_tensor(
+                        jnp.reshape(
+                            jnp.asarray(
+                                raw_arr,
+                                dtype=_resolve_compiler_dtype(str(restored_arr.dtype)),
+                            ),
+                            restored_arr.shape,
+                        )
+                    )
                 )
             sharded_restored = GlobalArraySharding().apply_sharding(
                 restored_arr,
@@ -763,22 +779,7 @@ def merge_trees(
     Raises:
         TypeError: If any positional argument in ``trees`` is not a ``dict``.
     """
-    if not trees:
-        return {}
-    res: dict[str, PyTree] = {}
-    if target is not None:
-        res.update(target)
-    for t in trees:
-        if is_pytree_dict(t):
-            for k, v in t.items():
-                existing = res.get(k)
-                if is_pytree_dict(existing) and is_pytree_dict(v):
-                    res[k] = merge_trees(existing, v)
-                else:
-                    res[k] = v
-        else:
-            raise TypeError("Expected PyTree dicts")
-    return res
+    return raise_orbax_boundary(merge_trees_result(trees, target=target))
 
 
 class transform_utils:

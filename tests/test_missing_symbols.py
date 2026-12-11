@@ -7,9 +7,9 @@ import pathlib
 from typing import NamedTuple
 
 import pytest
+import zero_flax.nnx as nnx
 from ml_switcheroo_ir import PartitionSpec
 from zero_flax.core import FrozenDict
-import zero_flax.nnx as nnx
 from zero_jax import numpy as jnp
 
 import zero_orbax
@@ -177,9 +177,9 @@ def test_checkpoint_utils_and_msgpack_utils(tmp_path: pathlib.Path) -> None:
         "tuple": (30, None),
     }
     sharding_tree: dict[str, PyTree] = {
-        "arr": PartitionSpec("x"),
+        "arr": PartitionSpec(("x",)),
         "ser": "replicated",
-        "state": {"w": PartitionSpec("y")},
+        "state": {"w": PartitionSpec(("y",))},
         "fdict": {"k": "scalar"},
         "nt": ["s0", "s1"],
         "list": ["l0", ["l1"]],

@@ -1,15 +1,19 @@
-"""Unit tests for all quality, compliance, documentation, and typing scripts in scripts/."""
+"""Unit tests for all quality, compliance, documentation, function coverage, and typing scripts."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import pathlib
+
+from ml_switcheroo_ir import Err
 
 from scripts import (
     check_allowed_imports,
     check_compliance,
     check_docs,
+    check_function_coverage,
     generate_snapshot,
     lint_typing,
     update_badges,
@@ -19,7 +23,7 @@ NL = os.linesep
 
 
 def test_check_allowed_imports(tmp_path: pathlib.Path) -> None:
-    """Test check_allowed_imports across valid files, disallowed imports, relative imports, and syntax errors.
+    """Test check_allowed_imports across runtime/dev tiers, forbidden packages, and syntax errors.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
@@ -33,7 +37,15 @@ def test_check_allowed_imports(tmp_path: pathlib.Path) -> None:
     ]
     good_file.write_text(NL.join(good_lines) + NL, encoding="utf-8")
     assert check_allowed_imports.check_file(str(good_file)) is True
+    assert check_allowed_imports.check_file(str(good_file), runtime_only=True) is False
     assert check_allowed_imports.main([str(good_file), "ignore.txt"]) == 0
+
+    forbidden_dev = tmp_path / "forbidden_dev.py"
+    forbidden_dev.write_text(
+        NL.join(["import ml_switcheroo", "from zero_grain import DataLoader"]) + NL,
+        encoding="utf-8",
+    )
+    assert check_allowed_imports.check_file(str(forbidden_dev)) is False
 
     bad_import = tmp_path / "bad_import.py"
     bad_lines = [
@@ -172,7 +184,7 @@ def test_check_docs(tmp_path: pathlib.Path) -> None:
 
 
 def test_lint_typing(tmp_path: pathlib.Path) -> None:
-    """Test lint_typing on clean files, Any/object annotations, missing annotations, and reflection calls.
+    """Test lint_typing on clean files, Any/object annotations, pragmas, noqa/TYPE_CHECKING in src/, and dunders.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
@@ -183,6 +195,12 @@ def test_lint_typing(tmp_path: pathlib.Path) -> None:
     clean_dir.mkdir()
     clean_lines = [
         '"""Clean module."""',
+        "",
+        "import typing",
+        "from typing import TYPE_CHECKING  #" + " noqa: F401",
+        "",
+        "if typing.TYPE_CHECKING:",
+        "    pass",
         "",
         "class Box:",
         '    """Box class."""',
@@ -202,17 +220,21 @@ def test_lint_typing(tmp_path: pathlib.Path) -> None:
     assert lint_typing.main([str(clean_dir), str(tmp_path / "missing_dir")]) == 0
 
     bad_dir = tmp_path / "bad"
-    bad_dir.mkdir()
-    bad_file = bad_dir / "violations.py"
+    bad_src_dir = bad_dir / "src"
+    bad_src_dir.mkdir(parents=True)
+    bad_file = bad_src_dir / "violations.py"
     bad_lines = [
         "import builtins",
-        "from typing import Any, cast",
+        "from typing import Any, TYPE_CHECKING, Tuple as cast",
         "import typing",
+        "if typing.TYPE_CHECKING:  #" + " noqa: F401",
+        "    pass",
         "BadAlias = Any",
         "class BadClass(object, metaclass=Any):",
-        "    pass",
+        "    def __getattr__(self, name: str) -> int:",
+        "        return 0  #" + " pragma: no cover",
         "x: Any = 1  #" + " type: ignore",
-        "y: typing.Any = 2",
+        "y: typing.Any = 2  #" + " pragma: no branch",
         "def untyped(a, *args, **kwargs):",
         "    return getattr(a, 'x')",
         "def bad_types(a: object = object, *args: Any, **kwargs: object) -> Any:",
@@ -230,7 +252,7 @@ def test_lint_typing(tmp_path: pathlib.Path) -> None:
 
 
 def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
-    """Test check_compliance and generate_snapshot across compliant and mismatched snapshots.
+    """Test check_compliance and generate_snapshot across compliant, invalid envelope, and failed hydration snapshots.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
@@ -243,6 +265,33 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
     assert check_compliance.main(snapshot_path=str(snap_out)) == 0
 
     assert check_compliance.main(snapshot_path=str(tmp_path / "missing_snap.json")) == 1
+
+    missing_res = check_compliance.load_proven_orbax_snapshot(
+        snapshot_filename="nonexistent_orbax_v999.json"
+    )
+    assert isinstance(missing_res, Err)
+
+    bad_env_file = tmp_path / "bad_envelope.json"
+    bad_env_file.write_text('{"schema_version": "0.0.0"}', encoding="utf-8")
+    bad_env_res = check_compliance.load_proven_orbax_snapshot(str(bad_env_file))
+    assert isinstance(bad_env_res, Err)
+    assert "invalid snapshot envelope" in bad_env_res.error
+
+    bad_hyd_file = tmp_path / "bad_hydration.json"
+    bad_hyd_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0.0",
+                "target": "orbax_checkpoint",
+                "version": "0.12.12",
+                "categories": {"array": [{}]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_hyd_res = check_compliance.load_proven_orbax_snapshot(str(bad_hyd_file))
+    assert isinstance(bad_hyd_res, Err)
+    assert "snapshot hydration failed" in bad_hyd_res.error
 
     dummy_mod_file = tmp_path / "dummy_mod_sample.py"
     dummy_mod_lines = [
@@ -284,7 +333,6 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
     )
     assert check_compliance.main(snapshot_path=str(bad_snap_file)) == 1
 
-    # Test collect_ast_definitions with non-existent file and custom AST source
     custom_src = tmp_path / "custom_defs.py"
     custom_src.write_text(
         NL.join(
@@ -306,32 +354,134 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
     defs = check_compliance.collect_ast_definitions(
         [str(tmp_path / "does_not_exist.py"), str(custom_src)]
     )
-    v005_errs_missing_json = check_compliance.verify_v005_compliance(
+    v009_errs_missing_json = check_compliance.verify_v009_compliance(
         defs,
-        v005_release_snapshot_path=str(tmp_path / "missing_v005.json"),
+        release_snapshot_path=str(tmp_path / "missing_v009.json"),
     )
-    assert any("Kind mismatch" in e for e in v005_errs_missing_json)
-    assert any("Missing docstring on" in e for e in v005_errs_missing_json)
-    assert any("Missing parameter" in e for e in v005_errs_missing_json)
-    assert any("Missing type annotation" in e for e in v005_errs_missing_json)
-    assert any("Missing docstring entry" in e for e in v005_errs_missing_json)
-    assert any("v0.0.5 release snapshot not found" in e for e in v005_errs_missing_json)
+    assert any("Kind mismatch" in e for e in v009_errs_missing_json)
+    assert any("Missing docstring on" in e for e in v009_errs_missing_json)
+    assert any("Missing parameter" in e for e in v009_errs_missing_json)
+    assert any("Missing type annotation" in e for e in v009_errs_missing_json)
+    assert any("Missing docstring entry" in e for e in v009_errs_missing_json)
+    assert any("v0.0.9 release snapshot not found" in e for e in v009_errs_missing_json)
 
-    bad_v005_json = tmp_path / "bad_v005.json"
-    bad_v005_json.write_text(
-        '{"categories": {"array": ['
-        '{"api_path": "orbax.checkpoint.MissingRel", "name": "MissingRel", "params": []},'
-        '{"api_path": "orbax.checkpoint.AsyncCheckpointer", "name": "AsyncCheckpointer", "params": [{"name": "missing_req_param"}]}'
-        "]}}",
+    bad_v009_json = tmp_path / "bad_v009.json"
+    bad_v009_json.write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0.0",
+                "target": "orbax_checkpoint",
+                "version": "0.12.12",
+                "categories": {
+                    "array": [
+                        {
+                            "api_path": "orbax.checkpoint.MissingRel",
+                            "name": "MissingRel",
+                            "kind": "class",
+                            "params": [],
+                        },
+                        {
+                            "api_path": "orbax.checkpoint.AsyncCheckpointer",
+                            "name": "AsyncCheckpointer",
+                            "kind": "class",
+                            "params": [
+                                {"name": "missing_req_param", "kind": "POSITIONAL_OR_KEYWORD"}
+                            ],
+                        },
+                    ]
+                },
+            }
+        ),
         encoding="utf-8",
     )
-    v005_errs_rel = check_compliance.verify_v005_compliance(
+    v009_errs_rel = check_compliance.verify_v009_compliance(
         defs,
-        v005_release_snapshot_path=str(bad_v005_json),
+        release_snapshot_path=str(bad_v009_json),
     )
-    assert any("Missing v0.12.8 release symbol" in e for e in v005_errs_rel)
-    assert any("Missing docstring on v0.12.8 symbol" in e for e in v005_errs_rel)
-    assert any("Missing v0.12.8 parameter" in e for e in v005_errs_rel)
+    assert any("Missing v0.12.12 release symbol" in e for e in v009_errs_rel)
+    assert any("Missing docstring on v0.12.12 symbol" in e for e in v009_errs_rel)
+    assert any("Missing v0.12.12 parameter" in e for e in v009_errs_rel)
+
+
+def test_check_function_coverage(tmp_path: pathlib.Path) -> None:
+    """Test check_function_coverage across overloads, protocol stubs, nested functions, and missing lines.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    missing_cov = tmp_path / "no_cov.json"
+    assert check_function_coverage.main([str(missing_cov)]) == 1
+
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    sample_py = pkg_dir / "sample_cov.py"
+    sample_lines = [
+        '"""Sample module for function coverage verification."""',
+        "from typing import Protocol, overload",
+        "",
+        "@overload",
+        "def overloaded(x: int) -> int: ...",
+        "",
+        "def overloaded(x: int) -> int:",
+        '    """Execute overloaded implementation."""',
+        "    class _LocalBox:",
+        "        val = 1",
+        "    def _inner() -> int:",
+        "        return _LocalBox.val",
+        "    return x + _inner()",
+        "",
+        "class SampleProto(Protocol):",
+        "    def proto_method(self) -> int:",
+        '        """Protocol stub docstring."""',
+        "        ...",
+        "",
+        "class StaticBox:",
+        "    @staticmethod",
+        "    def static_fn() -> int:",
+        "        return 7",
+        "",
+        "def undoc_fn() -> int:",
+        "    return 42",
+    ]
+    sample_py.write_text(NL.join(sample_lines) + NL, encoding="utf-8")
+
+    untracked_py = pkg_dir / "untracked.py"
+    untracked_py.write_text(
+        "def never_in_report() -> int:" + NL + "    return 0" + NL, encoding="utf-8"
+    )
+
+    full_cov_json = tmp_path / "full_cov.json"
+    full_cov_json.write_text(
+        json.dumps(
+            {
+                "files": {
+                    sample_py.as_posix(): {
+                        "executed_lines": list(range(1, 40)),
+                        "excluded_lines": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert check_function_coverage.main([str(full_cov_json), str(sample_py)]) == 0
+    assert check_function_coverage.main([str(full_cov_json), str(pkg_dir)]) == 1
+
+    partial_cov_json = tmp_path / "partial_cov.json"
+    partial_cov_json.write_text(
+        json.dumps(
+            {
+                "files": {
+                    sample_py.as_posix(): {
+                        "executed_lines": [1, 2, 7],
+                        "excluded_lines": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert check_function_coverage.main([str(partial_cov_json), str(sample_py)]) == 1
 
 
 def test_update_badges(tmp_path: pathlib.Path) -> None:
@@ -394,28 +544,35 @@ def test_update_badges(tmp_path: pathlib.Path) -> None:
     assert update_badges.update_readme(readme_path=str(readme_no_doc)) is True
 
 
-def test_requirements_txt_contains_griffe() -> None:
-    """Verify requirements.txt excludes griffelib/griffecli and pins sibling zero-* dependencies."""
+def test_requirements_and_ci_pins() -> None:
+    """Verify requirements, CI, and pre-commit configs pin latest wheels and resolve .venv/bin."""
     from scripts import check_api_parity, check_docstring_coverage, check_no_any
 
     root_dir = pathlib.Path(__file__).resolve().parent.parent
-    req_path = root_dir / "requirements.txt"
-    req_txt = req_path.read_text(encoding="utf-8")
+    req_txt = (root_dir / "requirements.txt").read_text(encoding="utf-8")
+    req_test_txt = (root_dir / "requirements-test.txt").read_text(encoding="utf-8")
+    pre_commit_txt = (root_dir / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert 'PATH="$PWD/.venv/bin:' in pre_commit_txt
+    assert "check_function_coverage.py" in pre_commit_txt
     assert "griffelib" not in req_txt
     assert "griffecli" not in req_txt
+    assert "ml-switcheroo @" not in req_txt
+    assert "ml-ecosystem-snapshots" not in req_txt
+    assert "pydantic" not in req_txt
+    assert "zero-grain" not in req_txt
     assert (
-        "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.4/ml_switcheroo_ir-0.0.4-py3-none-any.whl"
+        "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.9/ml_switcheroo_ir-0.0.9-py3-none-any.whl"
         in req_txt
     )
     assert (
-        "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.1/ml_switcheroo_compiler-0.0.1-py3-none-any.whl"
+        "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl"
         in req_txt
     )
     assert (
-        "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.5/ml_ecosystem_snapshots-0.0.5-py3-none-any.whl"
-        in req_txt
+        "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+        in req_test_txt
     )
-    for sibling_pkg in ("zero-jax", "zero-chex", "zero-flax", "zero-grain", "zero-optax"):
+    for sibling_pkg in ("zero-jax", "zero-chex", "zero-flax", "zero-optax"):
         assert f"{sibling_pkg} @ git+https://github.com/SamuelMarks/{sibling_pkg}.git@master" in (
             req_txt
         )

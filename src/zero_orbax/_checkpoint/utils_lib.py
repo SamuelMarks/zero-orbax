@@ -61,8 +61,7 @@ class checkpoint_utils:
             parsed = formatter.parse_step(entry)
             if parsed is not None:
                 discovered_steps.append(parsed)
-        for step_num in sorted(discovered_steps):
-            yield step_num
+        yield from sorted(discovered_steps)
 
     @staticmethod
     def construct_restore_args(

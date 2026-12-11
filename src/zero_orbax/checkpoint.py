@@ -11,38 +11,23 @@ import asyncio as _stdlib_asyncio
 import contextlib as _stdlib_contextlib
 import functools as _stdlib_functools
 import logging as _stdlib_logging
-from typing_extensions import TypeAlias
+from typing import TypeAlias
 
 from zero_orbax import export as _export_module
-from zero_orbax._checkpoint.future_lib import Future, future
 from zero_orbax._checkpoint.args_lib import _CheckpointArgsBase, args, checkpoint_args
-from zero_orbax._checkpoint.options_lib import (
-    AsyncOptions,
-    AtomicityOptions,
-    CompositeOptions,
-    FileOptions,
-    MemoryLimitOptions,
-    MultiprocessingOptions,
-    PyTreeMetadataOptions,
-    options,
+from zero_orbax._checkpoint.checkpointer_lib import (
+    AbstractCheckpointer,
+    AsyncCheckpointer,
+    Checkpointer,
+    PyTreeCheckpointer,
+    StandardCheckpointer,
+    abstract_checkpointer,
+    async_checkpointer,
+    checkpointer,
+    pytree_checkpointer,
+    standard_checkpointer,
 )
-from zero_orbax._checkpoint.step_lib import step, step_lib
-from zero_orbax._checkpoint.type_handlers_lib import (
-    ArrayRestoreArgs,
-    RestoreArgs,
-    SaveArgs,
-    SingleReplicaArrayRestoreArgs,
-    type_handlers,
-)
-from zero_orbax._checkpoint.transform_lib import (
-    RestoreTransform,
-    Transform,
-    _apply_restore_args_tree,
-    _apply_save_args_tree,
-    apply_transformations,
-    merge_trees,
-    transform_utils,
-)
+from zero_orbax._checkpoint.future_lib import Future, future
 from zero_orbax._checkpoint.handlers_lib import (
     ArrayCheckpointHandler,
     AsyncCheckpointHandler,
@@ -64,24 +49,12 @@ from zero_orbax._checkpoint.handlers_lib import (
     create_default_handler_registry,
     handlers,
 )
-from zero_orbax._checkpoint.checkpointer_lib import (
-    AbstractCheckpointer,
-    AsyncCheckpointer,
-    Checkpointer,
-    PyTreeCheckpointer,
-    StandardCheckpointer,
-    abstract_checkpointer,
-    async_checkpointer,
-    checkpointer,
-    pytree_checkpointer,
-    standard_checkpointer,
-)
 from zero_orbax._checkpoint.manager_lib import (
     AbstractCheckpointManager,
+    CheckpointersDict,
     CheckpointHandlersDict,
     CheckpointManager,
     CheckpointManagerOptions,
-    CheckpointersDict,
     abstract_checkpoint_manager,
     checkpoint_manager,
 )
@@ -101,6 +74,33 @@ from zero_orbax._checkpoint.namespaces_lib import (
     tree,
     utils,
 )
+from zero_orbax._checkpoint.options_lib import (
+    AsyncOptions,
+    AtomicityOptions,
+    CompositeOptions,
+    FileOptions,
+    MemoryLimitOptions,
+    MultiprocessingOptions,
+    PyTreeMetadataOptions,
+    options,
+)
+from zero_orbax._checkpoint.step_lib import step, step_lib
+from zero_orbax._checkpoint.transform_lib import (
+    RestoreTransform,
+    Transform,
+    _apply_restore_args_tree,
+    _apply_save_args_tree,
+    apply_transformations,
+    merge_trees,
+    transform_utils,
+)
+from zero_orbax._checkpoint.type_handlers_lib import (
+    ArrayRestoreArgs,
+    RestoreArgs,
+    SaveArgs,
+    SingleReplicaArrayRestoreArgs,
+    type_handlers,
+)
 from zero_orbax._checkpoint.utils_lib import checkpoint_utils, test_utils
 from zero_orbax._checkpoint.v1_lib import (
     load_checkpointables,
@@ -113,8 +113,8 @@ from zero_orbax._checkpoint.v1_lib import (
 from zero_orbax.types import (
     MultiValueTransformFn,
     ValueTransformFn,
-    infer_array_shape as _infer_array_shape,
 )
+from zero_orbax.types import infer_array_shape as _infer_array_shape
 
 __version__ = "0.6.4"
 

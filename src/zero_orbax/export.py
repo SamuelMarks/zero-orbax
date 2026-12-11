@@ -10,9 +10,21 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Mapping, Sequence
-from typing_extensions import TypeAlias
+from typing import TypeAlias
 
-from zero_orbax.core import AtomicWrite, FileSystemIO, MsgpackEngine
+from ml_switcheroo_ir import Err, Ok, Result
+
+from zero_orbax._algebra import (
+    EXPORT_ARTIFACT_BYTES_CODEC,
+    ExportedArtifactRecord,
+    ExportSignatureDomainFault,
+    MsgpackCodecDomainFault,
+    StoragePathDomainFault,
+    ZeroOrbaxDomainError,
+    raise_orbax_boundary,
+    raise_orbax_domain_error,
+)
+from zero_orbax.core import AtomicWrite, FileSystemIO
 from zero_orbax.types import PathLike, PyTree
 
 ApplyFn: TypeAlias = Callable[[PyTree, PyTree], PyTree]
@@ -64,6 +76,42 @@ class ServingConfig:
             return [self.signature_key]
         return list(self.signature_key)
 
+    def _resolve_method_fn_result(
+        self,
+        infer_fn: MethodFn | Mapping[str, MethodFn],
+    ) -> Result[ZeroOrbaxDomainError, MethodFn]:
+        """Purely resolve ``infer_fn`` into a single ``MethodFn`` over ``Result``.
+
+        Args:
+            infer_fn: Single inference callable or mapping from ``method_key`` to callable.
+
+        Returns:
+            Result[ZeroOrbaxDomainError, MethodFn]: ``Ok(MethodFn)`` or ``Err(ExportSignatureDomainFault)``.
+        """
+        if callable(infer_fn):
+            return Ok(infer_fn)
+        sig_keys = self.get_signature_keys()
+        primary_sig = sig_keys[0] if sig_keys else ""
+        if self.method_key is not None:
+            if self.method_key not in infer_fn:
+                return Err(
+                    ExportSignatureDomainFault(
+                        signature_key=primary_sig,
+                        method_key=self.method_key,
+                        detail=f"Method key '{self.method_key}' not found in infer_fn mapping.",
+                    )
+                )
+            return Ok(infer_fn[self.method_key])
+        if len(infer_fn) == 1:
+            return Ok(next(iter(infer_fn.values())))
+        return Err(
+            ExportSignatureDomainFault(
+                signature_key=primary_sig,
+                method_key=None,
+                detail="ServingConfig.method_key must be specified when JaxModule has multiple methods.",
+            )
+        )
+
     def bind(
         self,
         infer_fn: MethodFn | Mapping[str, MethodFn],
@@ -79,23 +127,7 @@ class ServingConfig:
         Raises:
             ValueError: If ``infer_fn`` is a mapping and ``method_key`` cannot be resolved.
         """
-        resolved_fn: MethodFn
-        if callable(infer_fn):
-            resolved_fn = infer_fn
-        else:
-            if self.method_key is not None:
-                if self.method_key not in infer_fn:
-                    raise ValueError(
-                        f"Method key '{self.method_key}' not found in infer_fn mapping."
-                    )
-                resolved_fn = infer_fn[self.method_key]
-            elif len(infer_fn) == 1:
-                resolved_fn = next(iter(infer_fn.values()))
-            else:
-                raise ValueError(
-                    "ServingConfig.method_key must be specified when JaxModule has multiple methods."
-                )
-
+        resolved_fn = raise_orbax_boundary(self._resolve_method_fn_result(infer_fn))
         pre = self.tf_preprocessor
         post = self.tf_postprocessor
 
@@ -282,15 +314,15 @@ class ExportManager:
         sigs = dict(self.serving_signatures)
         if signature_overrides is not None:
             sigs.update(signature_overrides)
-        payload: dict[str, PyTree] = {
-            "export_version": self._module.export_version,
-            "trainable": self._module.trainable,
-            "signature_keys": sorted(sigs.keys()),
-            "params": self._module.model_params,
-            "save_options": save_options,
-        }
+        record = ExportedArtifactRecord(
+            export_version=self._module.export_version,
+            trainable=self._module.trainable,
+            signature_keys=tuple(sorted(sigs.keys())),
+            params=self._module.model_params,
+            save_options=save_options,
+        )
         target_file = f"{str(model_path).rstrip('/')}/saved_model.msgpack"
-        AtomicWrite().atomic_write_bytes(target_file, MsgpackEngine().packb(payload))
+        AtomicWrite().atomic_write_bytes(target_file, EXPORT_ARTIFACT_BYTES_CODEC.encode(record))
 
     def load(self, model_path: PathLike, **kwargs: PyTree) -> PyTree:
         """Load a previously saved model artifact from ``model_path``.
@@ -304,13 +336,30 @@ class ExportManager:
 
         Raises:
             FileNotFoundError: If no exported model artifact exists at ``model_path``.
+            ValueError: If the exported model artifact payload is corrupt.
         """
         _ = kwargs
         target_file = f"{str(model_path).rstrip('/')}/saved_model.msgpack"
         raw = FileSystemIO().read(target_file)
         if not raw:
-            raise FileNotFoundError(f"Exported model artifact not found at {model_path}")
-        return MsgpackEngine().unpackb(raw)
+            raise_orbax_domain_error(
+                StoragePathDomainFault(
+                    path=str(model_path),
+                    operation="export_load",
+                    is_missing=True,
+                    detail=f"Exported model artifact not found at {model_path}",
+                )
+            )
+        decoded = EXPORT_ARTIFACT_BYTES_CODEC.decode(raw)
+        if isinstance(decoded, Err):
+            raise_orbax_domain_error(
+                MsgpackCodecDomainFault(
+                    offset=0,
+                    expected="ExportedArtifactRecord",
+                    detail=decoded.error.message,
+                )
+            )
+        return decoded.value.to_payload_dict()
 
 
 __all__ = [

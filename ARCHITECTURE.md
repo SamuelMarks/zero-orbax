@@ -132,3 +132,14 @@ sequenceDiagram
 
 ### Trace-to-AST Linking
 To provide clear error messages and allow for framework-specific syntactic rewrites, the compiler dynamically links trace operations to the original Python syntax trees. Leveraging `inspect.currentframe()`, every `LogicalNode` emitted into the IR captures a `source_ast_ref` binding it back to the exact file path, line number, and AST ID in the user's source code.
+
+---
+
+## `zero-orbax` Haskell-Inspired Algebraic Spine (`_algebra/`)
+
+`zero-orbax` aligns with `ml-switcheroo-ir` `v0.0.9`, `ml-switcheroo-compiler` `v0.0.4`, and `ml-ecosystem-snapshots` `v0.0.9` (`orbax_checkpoint_v0.12.12.json` + `CANONICAL_ORBAX_OPS`), keeping its public `orbax.checkpoint` and `orbax.export` surfaces 100% identical to upstream while delegating internal invariants to `zero_orbax._algebra`:
+
+- **Closed Domain Error Sum Type (`_algebra/errors.py`)**: 13 frozen, slotted, non-`Exception` fault variants (`ZeroOrbaxDomainError`), exhaustive catamorphism (`fold_zero_orbax_error`), `Eq`/`Pretty` witnesses, and pure boundary exception projection (`to_orbax_exception`, `raise_orbax_boundary`, `raise_orbax_validation_boundary`).
+- **Validated `NewType` Smart Constructors (`_algebra/identifiers.py`)**: `CheckpointStep`, `PositiveIntervalSteps`, `NonNegativeRetentionCount`, `HostRank`, `HostCount`, `NonNegativeTimeout`, `NormalizedStorageKey`, `ValidatedArrayShape`, and `ServingSignatureKey`.
+- **Total Wire Codecs (`_algebra/codecs.py`)**: `MSGPACK_PYTREE_BYTES_CODEC`, `PRESERVING_MSGPACK_PYTREE_BYTES_CODEC`, `JSON_METADATA_BYTES_CODEC`, `EXPORT_ARTIFACT_BYTES_CODEC`, `FrozenLogicalGraph` support, and `FrozenTensorArchive` bridge.
+- **Dialect Contract & Witnesses (`_algebra/dialect.py`, `_algebra/witnesses.py`)**: `ZERO_ORBAX_DIALECT_CONTRACT` (`FrontendDialectContract`), `SERIALIZED_ARRAY_TENSOR_ISO` (`CheckedIso`), `PROTECTED_STEPS_MONOID`, `PYTREE_DICT_MERGE_MONOID`, and cumulative `ProvenGraph` phases (`AcyclicSortedPhase` -> `AcyclicAndSchemaPhase` -> `AcyclicSchemaShardingPhase`).

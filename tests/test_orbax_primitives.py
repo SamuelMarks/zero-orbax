@@ -7,13 +7,14 @@ import pathlib
 import pytest
 from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor, as_tensor_obj
+from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
+from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import LogicalGraph, LogicalMesh, LogicalNode, PartitionSpec
 from zero_jax import numpy as jnp
 
 from zero_orbax.core import (
-    AtomicWrite,
     AtomicityTemporaryPath,
+    AtomicWrite,
     BarrierSync,
     FileSystemIO,
     GlobalArraySharding,
@@ -603,7 +604,7 @@ def test_global_array_sharding() -> None:
 
     from zero_orbax.types import array_to_nested_list
 
-    comp_tensor = as_tensor_obj(
+    comp_tensor = ensure_tensor(
         compiler_ops.asarray([100, 200, 300, 400], dtype=CompilerDType.int32)
     )
     sharded_comp = gas.get_local_shard(comp_tensor, 0, num_hosts=2)

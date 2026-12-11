@@ -5,8 +5,10 @@ Verifies that across ``src/``, ``scripts/``, and ``tests/``:
 - ``typing.cast``, ``getattr``, ``setattr``, ``hasattr``, ``delattr``, ``globals``, ``locals``,
   ``vars``, ``exec``, ``eval``, ``compile``, ``__import__``, ``__dict__``, ``__class__``,
   ``__bases__``, ``__mro__``, ``__subclasses__``, ``__globals__``, ``__code__``, ``__closure__``,
-  ``__func__``, and ``__self__`` are not used.
-- Inline type-ignore suppression comments are not used.
+  ``__func__``, ``__self__``, ``__module__``, ``__qualname__``, ``__getattribute__``,
+  ``__setattr__``, ``__getattr__``, and ``__delattr__`` are not used.
+- Inline type-ignore and coverage pragma suppression comments are not used.
+- ``TYPE_CHECKING`` blocks and ``noqa`` comments are not used in ``src/``.
 - Every function and method has explicit type annotations on all parameters and return values.
 """
 
@@ -16,6 +18,7 @@ import argparse
 import ast
 import io
 import os
+import pathlib
 import sys
 import tokenize
 from collections.abc import Sequence
@@ -63,6 +66,16 @@ FORBIDDEN_DUNDER_ATTRS: frozenset[str] = frozenset(
         "__qualname__",
         "__getattribute__",
         "__setattr__",
+        "__getattr__",
+        "__delattr__",
+    }
+)
+FORBIDDEN_DUNDER_DEFS: frozenset[str] = frozenset(
+    {
+        "__getattr__",
+        "__getattribute__",
+        "__setattr__",
+        "__delattr__",
     }
 )
 FORBIDDEN_IMPORT_NAMES: frozenset[str] = frozenset(
@@ -80,6 +93,18 @@ FORBIDDEN_IMPORT_NAMES: frozenset[str] = frozenset(
         "eval",
     }
 )
+
+
+def _is_src_file(file_path: str) -> bool:
+    """Return whether ``file_path`` resides under the runtime ``src/`` directory.
+
+    Args:
+        file_path: Candidate Python file path.
+
+    Returns:
+        bool: ``True`` when ``src`` is a path component of ``file_path``.
+    """
+    return "src" in pathlib.Path(file_path).parts
 
 
 def _annotation_violations(node: ast.AST) -> list[str]:
@@ -104,7 +129,7 @@ def _check_function_node(
     file_path: str,
     node: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> list[str]:
-    """Check a function or method AST node for missing or prohibited type annotations.
+    """Check a function or method AST node for missing or prohibited type annotations and dunders.
 
     Args:
         file_path: Source file path being scanned.
@@ -114,6 +139,9 @@ def _check_function_node(
         list[str]: List of human-readable violation messages.
     """
     violations: list[str] = []
+    if node.name in FORBIDDEN_DUNDER_DEFS:
+        violations.append(f"{file_path}:{node.lineno}: prohibited dunder method '{node.name}'")
+
     all_args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
     for arg in all_args:
         if arg.arg in ("self", "cls"):
@@ -159,7 +187,7 @@ def _check_function_node(
 
 
 def scan_file(file_path: str) -> list[str]:
-    """Scan a single Python source file for typing and reflection violations.
+    """Scan a single Python source file for typing, pragma, and reflection violations.
 
     Args:
         file_path: Path to the Python file to scan.
@@ -175,12 +203,19 @@ def scan_file(file_path: str) -> list[str]:
     except SyntaxError as exc:
         return [f"{file_path}:{exc.lineno}: syntax error: {exc.msg}"]
 
+    in_src = _is_src_file(file_path)
     violations: list[str] = []
     for tok in tokenize.generate_tokens(io.StringIO(source).readline):
         if tok.type == tokenize.COMMENT:
-            normalized_comment = tok.string.replace(" ", "")
+            normalized_comment = tok.string.replace(" ", "").lower()
             if normalized_comment.startswith("#" + "type:ignore"):
                 violations.append(f"{file_path}:{tok.start[0]}: prohibited type-ignore comment")
+            elif normalized_comment.startswith(
+                "#" + "pragma:nocover"
+            ) or normalized_comment.startswith("#" + "pragma:nobranch"):
+                violations.append(f"{file_path}:{tok.start[0]}: prohibited coverage pragma comment")
+            elif in_src and normalized_comment.startswith("#" + "noqa"):
+                violations.append(f"{file_path}:{tok.start[0]}: prohibited noqa comment in src/")
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -194,6 +229,10 @@ def scan_file(file_path: str) -> list[str]:
                 ):
                     violations.append(
                         f"{file_path}:{node.lineno}: prohibited import '{alias.name}'"
+                    )
+                elif in_src and alias.name == "TYPE_CHECKING":
+                    violations.append(
+                        f"{file_path}:{node.lineno}: prohibited TYPE_CHECKING import in src/"
                     )
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             violations.extend(_check_function_node(file_path, node))
@@ -225,10 +264,15 @@ def scan_file(file_path: str) -> list[str]:
                 violations.append(
                     f"{file_path}:{node.lineno}: prohibited attribute call '.{node.func.attr}(...)'"
                 )
-        elif isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_DUNDER_ATTRS:
-            violations.append(
-                f"{file_path}:{node.lineno}: prohibited dunder reflection '.{node.attr}'"
-            )
+        elif isinstance(node, ast.Attribute):
+            if node.attr in FORBIDDEN_DUNDER_ATTRS:
+                violations.append(
+                    f"{file_path}:{node.lineno}: prohibited dunder reflection '.{node.attr}'"
+                )
+            elif in_src and node.attr == "TYPE_CHECKING":
+                violations.append(
+                    f"{file_path}:{node.lineno}: prohibited TYPE_CHECKING reference in src/"
+                )
 
     return violations
 

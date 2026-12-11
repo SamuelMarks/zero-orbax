@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import pathlib
+from collections.abc import Iterator, Sequence
 
 import pytest
 
 from zero_orbax.checkpoint import (
-    AbstractCheckpointManager,
     AbstractCheckpointer,
-    AsyncCheckpointHandler,
+    AbstractCheckpointManager,
     AsyncCheckpointer,
+    AsyncCheckpointHandler,
+    Checkpointer,
     CheckpointHandler,
     CheckpointManager,
     CheckpointManagerOptions,
-    Checkpointer,
     Future,
-    PyTreeCheckpointHandler,
     PyTreeCheckpointer,
+    PyTreeCheckpointHandler,
     RestoreArgs,
     StandardCheckpointer,
     Transform,
@@ -26,7 +27,71 @@ from zero_orbax.checkpoint import (
     merge_trees,
 )
 from zero_orbax.core import MsgpackEngine
-from zero_orbax.types import PyTree
+from zero_orbax.types import CheckpointStateDict, PyTree
+
+
+class _StubGrainIterator:
+    """Strongly typed structural ``GrainIteratorProtocol`` test double over a sequence of records."""
+
+    def __init__(self, records: Sequence[PyTree]) -> None:
+        """Initialize the iterator over ``records`` starting at index ``0``.
+
+        Args:
+            records: Ordered sequence of dataset records to yield.
+        """
+        self._records: list[PyTree] = list(records)
+        self._index: int = 0
+
+    def __iter__(self) -> Iterator[PyTree]:
+        """Return ``self`` as a standard Python iterator.
+
+        Returns:
+            Iterator[PyTree]: Iterator instance.
+        """
+        return self
+
+    def __next__(self) -> PyTree:
+        """Return the next record and advance the internal cursor.
+
+        Returns:
+            PyTree: Next dataset record.
+
+        Raises:
+            StopIteration: When all records have been consumed.
+        """
+        if self._index >= len(self._records):
+            raise StopIteration
+        item = self._records[self._index]
+        self._index += 1
+        return item
+
+    def get_state(self) -> CheckpointStateDict:
+        """Return a serializable ``CheckpointStateDict`` capturing the current record index.
+
+        Returns:
+            CheckpointStateDict: Iterator checkpoint state dictionary.
+        """
+        return {
+            "version": 1,
+            "last_seen_indices": {"0": self._index},
+            "last_worker_index": 0,
+            "worker_count": 0,
+            "sampler": "SequentialSampler",
+            "data_source": "InMemoryDataSource",
+        }
+
+    def set_state(self, state: CheckpointStateDict) -> None:
+        """Restore the internal cursor from a saved ``CheckpointStateDict``.
+
+        Args:
+            state: Previously saved checkpoint state dictionary.
+        """
+        indices = state.get("last_seen_indices", {})
+        self._index = int(indices.get("0", 0))
+
+
+class PyGrainCheckpointHandler:
+    """External structural Grain handler class matching ``args._CATALOG`` name resolution."""
 
 
 def test_abstract_checkpointer() -> None:
@@ -334,14 +399,15 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
         tmp_path: Temporary pytest directory.
     """
     import zero_chex.trees as chex
-    from zero_flax.core import FrozenDict
     import zero_flax.nnx as nnx
+    from zero_flax.core import FrozenDict
     from zero_jax import numpy as jnp
+
     from zero_orbax.checkpoint import (
         ArrayRestoreArgs,
         BasePyTreeCheckpointHandler,
-        PyTreeCheckpointHandler,
         PyTreeCheckpointer,
+        PyTreeCheckpointHandler,
         StandardCheckpointer,
         args,
     )
@@ -511,23 +577,23 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
 
 
 def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None:
-    """Test saving and restoring zero_optax OptState and zero_grain DataLoaderIterator with CheckpointManager.
+    """Test saving and restoring zero_optax OptState and GrainIteratorProtocol with CheckpointManager.
 
     Args:
         tmp_path: Temporary pytest directory.
     """
     import zero_chex.trees as chex
     import zero_flax.nnx as nnx
-    import zero_grain as grain
-    from zero_jax import numpy as jnp
     import zero_optax as optax
+    from zero_jax import numpy as jnp
+
     from zero_orbax.checkpoint import (
         BasePyTreeCheckpointHandler,
         CheckpointManager,
-        PyGrainCheckpointHandler,
         PyTreeCheckpointer,
         args,
     )
+    from zero_orbax.checkpoint import PyGrainCheckpointHandler as OrbaxPyGrainCheckpointHandler
 
     params = {"w": jnp.array([1.0, -2.0], dtype=jnp.float32)}
     tx = optax.adamw(1e-3)
@@ -608,10 +674,12 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
         restored_st_tmpl = pt_cp.restore(sub_dir, item=st)
         assert type(restored_st_tmpl) is type(st)
 
+    raw_rng_key = jnp.array([0, 7], dtype=jnp.int32)
+    assert isinstance(raw_rng_key, jnp.ndarray)
     rng_state = nnx.State(
         {
             "cnt": nnx.RngCount(3),
-            "key": nnx.RngKey(jnp.array([0, 7], dtype=jnp.int32)),
+            "key": nnx.RngKey(raw_rng_key),
             "opt_var": nnx.OptVariable(jnp.array([1.0], dtype=jnp.float32)),
             "opt_st": nnx.OptState(jnp.array([2.0], dtype=jnp.float32)),
         }
@@ -644,21 +712,17 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
         nnx.RngKey,
     )
 
-    assert args.has_registered_args(grain.PyGrainCheckpointHandler)
+    assert args.has_registered_args(PyGrainCheckpointHandler)
     assert (
-        args.get_registered_args_cls(grain.PyGrainCheckpointHandler, for_save=True)
+        args.get_registered_args_cls(PyGrainCheckpointHandler, for_save=True)
         is args.PyGrainCheckpointSave
     )
     assert (
-        args.get_registered_args_cls(grain.PyGrainCheckpointHandler, for_save=False)
+        args.get_registered_args_cls(PyGrainCheckpointHandler, for_save=False)
         is args.PyGrainCheckpointRestore
     )
 
-    loader = grain.DataLoader(
-        data_source=grain.RangeDataSource(0, 10, 1),
-        sampler=grain.SequentialSampler(num_records=10),
-    )
-    data_iter = iter(loader)
+    data_iter = _StubGrainIterator(list(range(10)))
     assert next(data_iter) == 0
     assert next(data_iter) == 1
 
@@ -696,7 +760,7 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
     assert isinstance(restored_comp_no_items, dict)
     assert isinstance(restored_comp_no_items["data"], dict)
 
-    gh = PyGrainCheckpointHandler()
+    gh = OrbaxPyGrainCheckpointHandler()
     gh.save(None, data_iter)
     gh.save(tmp_path / "grain_ignored", {"not_iter": 1})
     assert gh.restore(None, data_iter) is data_iter
@@ -721,17 +785,18 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     import pytest
     import zero_chex
     import zero_flax.nnx as nnx
-    import zero_grain as grain
     import zero_jax
-    from zero_jax import numpy as jnp
-    from zero_jax.sharding import Mesh, NamedSharding, PartitionSpec as JaxPSpec
     import zero_optax as optax
+    from zero_jax import numpy as jnp
+    from zero_jax.sharding import Mesh, NamedSharding
+    from zero_jax.sharding import PartitionSpec as JaxPSpec
+
     from zero_orbax.checkpoint import (
         ArrayRestoreArgs,
         BasePyTreeCheckpointHandler,
         CheckpointManager,
-        PyTreeCheckpointHandler,
         PyTreeCheckpointer,
+        PyTreeCheckpointHandler,
         SaveArgs,
         StandardCheckpointer,
         args,
@@ -780,24 +845,26 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     )
     optimizer = nnx.Optimizer(model, tx)
 
-    records = [[float(i), float(i + 1), float(i + 2), float(i + 3)] for i in range(6)]
-    loader = grain.DataLoader(
-        data_source=grain.InMemoryDataSource(records),
-        sampler=grain.SequentialSampler(num_records=len(records)),
-    )
-    grain_iter = iter(loader)
+    records: list[PyTree] = [[float(i), float(i + 1), float(i + 2), float(i + 3)] for i in range(6)]
+    grain_iter = _StubGrainIterator(records)
 
     for _ in range(2):
         raw_batch = next(grain_iter)
-        batch_x = jnp.asarray([raw_batch, raw_batch], dtype=jnp.float32)
+        batch_row = raw_batch if isinstance(raw_batch, list) else [0.0, 0.0, 0.0, 0.0]
+        batch_x = jnp.asarray([batch_row, batch_row], dtype=jnp.float32)
+        assert isinstance(batch_x, jnp.ndarray)
         _ = model(batch_x)
         _, model_state_for_grad = nnx.split(model)
+        k_ones = jnp.ones((4, 4), dtype=jnp.float32)
+        b_ones = jnp.ones((4,), dtype=jnp.float32)
+        assert isinstance(k_ones, jnp.ndarray)
+        assert isinstance(b_ones, jnp.ndarray)
         grads = nnx.State(
             {
                 "linear": nnx.State(
                     {
-                        "kernel": nnx.Param(jnp.ones((4, 4), dtype=jnp.float32) * 0.05),
-                        "bias": nnx.Param(jnp.ones((4,), dtype=jnp.float32) * 0.05),
+                        "kernel": nnx.Param(k_ones * 0.05),
+                        "bias": nnx.Param(b_ones * 0.05),
                     }
                 ),
                 "bn": model_state_for_grad["bn"],
@@ -832,11 +899,7 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     fresh_model = SixRepoBlock(nnx.Rngs(99))
     _, fresh_model_state = nnx.split(fresh_model)
     fresh_opt = nnx.Optimizer(fresh_model, tx)
-    fresh_loader = grain.DataLoader(
-        data_source=grain.InMemoryDataSource(records),
-        sampler=grain.SequentialSampler(num_records=len(records)),
-    )
-    fresh_grain_iter = iter(fresh_loader)
+    fresh_grain_iter = _StubGrainIterator(records)
 
     sharded_restore_args: PyTree = {
         "linear": {
@@ -876,6 +939,7 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     restored_mod_from_instance = std_cp.restore(mod_dir, item=SixRepoBlock(nnx.Rngs(42)))
     assert isinstance(restored_mod_from_instance, SixRepoBlock)
     test_x = jnp.ones((2, 4), dtype=jnp.float32)
+    assert isinstance(test_x, jnp.ndarray)
     zero_chex.assert_trees_all_close(restored_mod_from_instance(test_x), model(test_x))
 
     pt_cp = PyTreeCheckpointer()
@@ -924,13 +988,15 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
 
     from ml_switcheroo_compiler import ops as compiler_ops
     from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-    from ml_switcheroo_compiler.core.tensor import as_tensor_obj
-    from ml_switcheroo_ir import LogicalMesh as IrMesh, PartitionSpec as IrPSpec
+    from ml_switcheroo_compiler.core.tensor import ensure_tensor
+    from ml_switcheroo_ir import LogicalMesh as IrMesh
+    from ml_switcheroo_ir import PartitionSpec as IrPSpec
+
     from zero_orbax.checkpoint import ArrayCheckpointHandler, multihost
     from zero_orbax.core import GlobalArraySharding, SerializedArray
     from zero_orbax.types import array_to_nested_list
 
-    scalar_ct = as_tensor_obj(compiler_ops.asarray(7, dtype=CompilerDType.int32))
+    scalar_ct = ensure_tensor(compiler_ops.asarray(7, dtype=CompilerDType.int32))
     assert array_to_nested_list(scalar_ct) == 7
 
     class _BareArray:
@@ -985,7 +1051,7 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
         gas.resolve_jax_sharding(mesh=mesh, mesh_axes=None),
         NamedSharding,
     )
-    assert gas.resolve_jax_sharding(mesh=IrMesh(shape={})) is None
+    assert gas.resolve_jax_sharding() is None
     assert gas.resolve_jax_sharding(sharding="replicated") is not None
     assert gas.apply_sharding("not_an_array", sharding=named_sharding) == "not_an_array"
     sharded_local = gas.get_local_shard(

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pathlib
+from collections.abc import Iterator
 
 import pytest
 
 import zero_orbax.checkpoint as zcp
+from zero_orbax.types import CheckpointStateDict
 
 
 def test_save_args() -> None:
@@ -146,6 +148,7 @@ def test_random_key_handlers(tmp_path: pathlib.Path) -> None:
     np_h.save(None, [0])
     zcp.CheckpointHandler().save(None, {"noop": 1})
     from zero_jax import numpy as jnp
+
     from zero_orbax.core import SerializedArray
 
     ser_key = SerializedArray([7, 8], shape=(2,), dtype="int32")
@@ -217,26 +220,72 @@ def test_composite_checkpoint_handler_and_registry(tmp_path: pathlib.Path) -> No
 
 
 def test_composite_handler_grain_flax_optax(tmp_path: pathlib.Path) -> None:
-    """Test CompositeCheckpointHandler with zero_flax State, zero_optax OptState, and zero_grain iterator.
+    """Test CompositeCheckpointHandler with zero_flax State, zero_optax OptState, and GrainIteratorProtocol.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
     """
     import zero_chex
     import zero_flax.nnx as nnx
-    import zero_grain as grain
-    from zero_jax import numpy as jnp
     import zero_optax as optax
+    from zero_jax import numpy as jnp
+
+    class _LocalRangeIterator:
+        """Structural ``GrainIteratorProtocol`` yielding integer range elements."""
+
+        def __init__(self, stop: int) -> None:
+            """Initialize the range iterator up to ``stop``.
+
+            Args:
+                stop: Exclusive upper bound integer.
+            """
+            self._stop: int = stop
+            self._idx: int = 0
+
+        def __iter__(self) -> Iterator[int]:
+            """Return ``self`` as an iterator.
+
+            Returns:
+                Iterator[int]: Iterator instance.
+            """
+            return self
+
+        def __next__(self) -> int:
+            """Yield the next integer in ``0..stop - 1``.
+
+            Returns:
+                int: Current integer item.
+
+            Raises:
+                StopIteration: When ``self._idx >= self._stop``.
+            """
+            if self._idx >= self._stop:
+                raise StopIteration
+            cur = self._idx
+            self._idx += 1
+            return cur
+
+        def get_state(self) -> CheckpointStateDict:
+            """Return serializable checkpoint state dictionary.
+
+            Returns:
+                CheckpointStateDict: State dictionary with ``last_seen_indices``.
+            """
+            return {"version": 1, "last_seen_indices": {"0": self._idx}}
+
+        def set_state(self, state: CheckpointStateDict) -> None:
+            """Restore iterator index from ``state``.
+
+            Args:
+                state: Previously captured checkpoint state dictionary.
+            """
+            self._idx = int(state.get("last_seen_indices", {}).get("0", 0))
 
     lin = nnx.Linear(3, 2, rngs=nnx.Rngs(0))
     _, state = nnx.split(lin)
     tx = optax.adamw(1e-2)
     opt_state = tx.init({"w": jnp.ones((3, 2), dtype=jnp.float32)})
-    loader = grain.DataLoader(
-        data_source=grain.RangeDataSource(0, 6, 1),
-        sampler=grain.SequentialSampler(num_records=6),
-    )
-    dl_iter = iter(loader)
+    dl_iter = _LocalRangeIterator(6)
     assert next(dl_iter) == 0
 
     comp = zcp.CompositeCheckpointHandler("state", "opt_state", "dataloader")

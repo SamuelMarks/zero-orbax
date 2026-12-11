@@ -2,32 +2,32 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import datetime
 import pathlib
+from collections.abc import Mapping, Sequence
 
 import pytest
 from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.tensor import as_tensor_obj
+from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import LogicalMesh, PartitionSpec
 from zero_flax.core import FrozenDict
 from zero_jax import numpy as jnp
 
 from zero_orbax.checkpoint import (
-    AbstractCheckpointManager,
     AbstractCheckpointer,
+    AbstractCheckpointManager,
     ArrayCheckpointHandler,
     ArrayRestoreArgs,
-    AsyncCheckpointHandler,
     AsyncCheckpointer,
+    AsyncCheckpointHandler,
     AsyncOptions,
     BasePyTreeCheckpointHandler,
+    Checkpointer,
     CheckpointHandler,
     CheckpointHandlerRegistry,
     CheckpointManager,
     CheckpointManagerOptions,
-    Checkpointer,
     CompositeCheckpointHandler,
     Future,
     JsonCheckpointHandler,
@@ -36,17 +36,17 @@ from zero_orbax.checkpoint import (
     RestoreArgs,
     RestoreTransform,
     SaveArgs,
-    StandardCheckpointHandler,
     StandardCheckpointer,
+    StandardCheckpointHandler,
+    _apply_restore_args_tree,
+    _apply_save_args_tree,
+    _infer_array_shape,
     args,
     checkpoint_utils,
     merge_trees,
     nest_asyncio,
     step_lib,
     test_utils,
-    _apply_restore_args_tree,
-    _apply_save_args_tree,
-    _infer_array_shape,
 )
 from zero_orbax.core import AtomicityTemporaryPath, SerializedArray
 from zero_orbax.types import (
@@ -896,7 +896,7 @@ def test_pytree_checkpoint_handler_custom_impl_and_type_registry(tmp_path: pathl
             "seq_tuple": ("7", "8"),
             "jnp_arr": jnp.asarray([1.0, 2.0], dtype="float32"),
             "ser_arr": SerializedArray([1.0, 2.0], shape=(2,), dtype="float32"),
-            "ct_arr": as_tensor_obj(compiler_ops.asarray([1, 2], dtype=CompilerDType.int32)),
+            "ct_arr": ensure_tensor(compiler_ops.asarray([1, 2], dtype=CompilerDType.int32)),
             "empty_sa": 9,
         },
         {
@@ -922,8 +922,17 @@ def test_pytree_checkpoint_handler_custom_impl_and_type_registry(tmp_path: pathl
         [RestoreArgs(restore_type=int), (RestoreArgs(restore_type=int),)],
     ) == [1, (2,)]
 
-    custom_impl = BasePyTreeCheckpointHandler()
-    pt_with_impl = PyTreeCheckpointHandler(handler_impl=custom_impl)
+    custom_impl = BasePyTreeCheckpointHandler(
+        copy_device_arrays_for_async_transfer=True,
+        metadata_manager=InMemoryMetadataStore(),
+    )
+    assert custom_impl.copy_device_arrays_for_async_transfer is True
+    assert custom_impl.metadata_manager is not None
+    pt_with_impl = PyTreeCheckpointHandler(
+        handler_impl=custom_impl,
+        copy_device_arrays_for_async_transfer=True,
+    )
+    assert pt_with_impl.copy_device_arrays_for_async_transfer is True
     pt_with_impl.save(tmp_path / "impl", {"a": 1})
     assert pt_with_impl.restore(tmp_path / "impl") == {"a": 1}
 

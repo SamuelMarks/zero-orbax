@@ -12,11 +12,19 @@ import datetime
 import os
 import pathlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Optional, Protocol, TypedDict, Union, runtime_checkable
-from typing_extensions import TypeAlias, TypeGuard
+from typing import Protocol, TypeAlias, TypedDict, TypeGuard, Union, runtime_checkable
 
+from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
-from ml_switcheroo_ir import AttributeValue, DType, LogicalGraph, LogicalMesh, PartitionSpec
+from ml_switcheroo_ir import (
+    AttributeValue,
+    DType,
+    FrozenLogicalGraph,
+    LogicalGraph,
+    LogicalMesh,
+    PartitionSpec,
+)
+from zero_jax.numpy import ndarray as JaxNdarray
 
 
 class CheckpointStateDict(TypedDict, total=False):
@@ -55,6 +63,20 @@ PathLike: TypeAlias = Union[str, PathLikeProtocol, pathlib.Path]
 
 
 @runtime_checkable
+class DTypeLikeProtocol(Protocol):
+    """Protocol for data-type objects exposing a canonical ``name`` string property."""
+
+    @property
+    def name(self) -> str:
+        """Return the canonical string name of the data type.
+
+        Returns:
+            str: Data type name string.
+        """
+        ...
+
+
+@runtime_checkable
 class ArrayProtocol(Protocol):
     """Runtime-checkable protocol for array and tensor leaves.
 
@@ -73,11 +95,11 @@ class ArrayProtocol(Protocol):
         ...
 
     @property
-    def dtype(self) -> str | DType | type:
+    def dtype(self) -> str | DType | CompilerDType | DTypeLikeProtocol | type:
         """Return the element data type of the array.
 
         Returns:
-            str | DType | type: Data type identifier.
+            str | DType | CompilerDType | DTypeLikeProtocol | type: Data type identifier.
         """
         ...
 
@@ -334,11 +356,13 @@ class FlaxGraphDefProtocol(Protocol):
 PyTreeLeaf: TypeAlias = Union[
     ScalarLeaf,
     ArrayProtocol,
+    JaxNdarray,
     CompilerTensor,
     FlaxVariableProtocol,
     GrainIteratorProtocol,
     MaskedNodeProtocol,
     LogicalGraph,
+    FrozenLogicalGraph,
     GraphProtocol,
 ]
 PyTreeDict: TypeAlias = dict[str, "PyTree"]
@@ -360,7 +384,7 @@ PyTree: TypeAlias = Union[
 ]
 
 
-def array_to_nested_list(value: ArrayProtocol) -> PyTree:
+def array_to_nested_list(value: ArrayProtocol | JaxNdarray) -> PyTree:
     """Convert an ``ArrayProtocol`` instance into nested Python lists or a scalar leaf.
 
     Args:
@@ -469,8 +493,8 @@ BestFn: TypeAlias = Callable[
     [Mapping[str, Union[float, int]]],
     Union[float, int],
 ]
-ShouldSaveFn: TypeAlias = Callable[[int, Optional[int]], bool]
-ShouldKeepFn: TypeAlias = Callable[[int, Optional[datetime.datetime]], bool]
+ShouldSaveFn: TypeAlias = Callable[[int, int | None], bool]
+ShouldKeepFn: TypeAlias = Callable[[int, datetime.datetime | None], bool]
 ValueTransformFn: TypeAlias = Callable[[PyTree], PyTree]
 MultiValueTransformFn: TypeAlias = Callable[[PyTree], PyTree]
 IsPrioritizedKeyFn: TypeAlias = Callable[[tuple[str, ...]], bool]
@@ -796,12 +820,14 @@ __all__ = [
     "CheckpointStateDict",
     "CompositeOptions",
     "DType",
+    "DTypeLikeProtocol",
     "FileOptions",
     "FlaxGraphDefProtocol",
     "FlaxModuleProtocol",
     "FlaxStateProtocol",
     "FlaxVariableProtocol",
     "FrozenDictProtocol",
+    "FrozenLogicalGraph",
     "GrainIteratorProtocol",
     "GraphProtocol",
     "IsPrioritizedKeyFn",

@@ -15,8 +15,8 @@ from zero_orbax._checkpoint.handlers_lib import (
     StandardCheckpointHandler,
 )
 from zero_orbax.core import (
-    AtomicWrite,
     AtomicityTemporaryPath,
+    AtomicWrite,
     FileSystemIO,
     MsgpackEngine,
 )
@@ -231,7 +231,7 @@ class Checkpointer(AbstractCheckpointer):
         *pos_args: PyTree,
         **kwargs: PyTree,
     ) -> Future | None:
-        """Synchronously save ``item`` to ``path`` using the configured handler.
+        """Save ``item`` synchronously to ``path`` using the configured handler.
 
         Args:
             path: Destination path for the checkpoint.
@@ -280,7 +280,7 @@ class Checkpointer(AbstractCheckpointer):
         *pos_args: PyTree,
         **kwargs: PyTree,
     ) -> Future | PyTree:
-        """Synchronously restore an item from ``path`` using the configured handler.
+        """Restore an item synchronously from ``path`` using the configured handler.
 
         Args:
             path: Source path for the checkpoint.

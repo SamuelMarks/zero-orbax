@@ -6,12 +6,10 @@ import dataclasses
 from collections.abc import Sequence
 
 from ml_switcheroo_ir import DType, LogicalMesh, PartitionSpec
-from zero_jax.sharding import (
-    Mesh as JaxMesh,
-    NamedSharding as JaxNamedSharding,
-    PartitionSpec as JaxPartitionSpec,
-    Sharding as JaxSharding,
-)
+from zero_jax.sharding import Mesh as JaxMesh
+from zero_jax.sharding import NamedSharding as JaxNamedSharding
+from zero_jax.sharding import PartitionSpec as JaxPartitionSpec
+from zero_jax.sharding import Sharding as JaxSharding
 
 from zero_orbax.types import TypeHandlerProtocol, TypeHandlerRegistryProtocol
 
