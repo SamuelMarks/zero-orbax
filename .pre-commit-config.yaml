@@ -3,76 +3,76 @@ repos:
     hooks:
       - id: ruff-format
         name: Ruff Format
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ruff format .'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec ruff format .'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: ruff-check
         name: Ruff Check
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ruff check --fix .'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec ruff check --fix .'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: mypy
         name: Mypy Strict Type Check
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" PYTHONPATH=.:src exec mypy --strict src tests scripts'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec mypy --strict src tests scripts'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: lint-typing
         name: Lint Strict Typing and Reflection
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec python3 scripts/lint_typing.py'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/lint_typing.py'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: interrogate
         name: Interrogate Docstring Coverage
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec interrogate -vv -f 100 -M -i -c pyproject.toml src scripts tests'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec interrogate -vv -f 100 -M -i -c pyproject.toml src scripts tests'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: check-docs
         name: Check 100% Granular Docstrings
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec python3 scripts/check_docs.py'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/check_docs.py'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: check-allowed-imports
         name: Check Allowed 3rd Party Imports
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec python3 scripts/check_allowed_imports.py src/zero_orbax scripts tests'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/check_allowed_imports.py --verify-runtime-closure src/zero_orbax scripts tests'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: check-api-compliance
         name: Check API Compliance
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" PYTHONPATH=.:src exec python3 scripts/check_compliance.py'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/check_compliance.py'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: pytest-coverage
         name: Run Tests with 100% Line and Branch Coverage
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" PYTHONPATH=.:src exec pytest --cov=src/zero_orbax --cov=scripts --cov-branch --cov-report=json --cov-report=term-missing --cov-fail-under=100'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec pytest --cov=src/zero_orbax --cov=scripts --cov-branch --cov-report=json --cov-report=term-missing --cov-fail-under=100'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: check-function-coverage
         name: Check 100% AST Function Coverage
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" PYTHONPATH=.:src exec python3 scripts/check_function_coverage.py coverage.json src/zero_orbax scripts'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/check_function_coverage.py coverage.json src/zero_orbax scripts'
         language: system
         types: [python]
         pass_filenames: false
 
       - id: update-badges
         name: Update Coverage Badges
-        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec python3 scripts/update_badges.py'
+        entry: sh -c 'PATH="$PWD/.venv/bin:../zero-jax/.venv/bin:$HOME/.local/bin:$PATH" exec ./setup_dev_env.sh --exec python3 scripts/update_badges.py'
         language: system
         pass_filenames: false

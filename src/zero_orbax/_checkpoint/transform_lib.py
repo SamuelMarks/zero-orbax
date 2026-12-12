@@ -195,15 +195,13 @@ def _pack_optax_node(
     """Serialize a ``zero_optax`` state container or ``MaskedNode`` into a tagged dictionary.
 
     Args:
-        node: ``_OptStateDataclassBase``, ``NamedTupleProtocol``, or ``MaskedNode`` instance.
+        node: ``_OptStateDataclassBase``, ``NamedTupleProtocol``, or ``MaskedNodeProtocol`` instance.
         pack_fn: Recursive packing callback for child values.
 
     Returns:
         dict[str, PyTree]: Tagged dictionary with ``__optax_state_cls__`` or ``__optax_masked_node__``.
     """
-    from zero_optax import MaskedNode
-
-    if isinstance(node, (MaskedNode, MaskedNodeProtocol)):
+    if isinstance(node, MaskedNodeProtocol):
         return {"__optax_masked_node__": True}
     cls_name = type(node).__name__
     field_dict = node._asdict()

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import types
 
 from ml_switcheroo_ir import Err
 
@@ -62,6 +63,96 @@ def test_check_allowed_imports(tmp_path: pathlib.Path) -> None:
     syntax_err = tmp_path / "syntax_err.py"
     syntax_err.write_text("def broken(:" + NL, encoding="utf-8")
     assert check_allowed_imports.check_file(str(syntax_err)) is False
+
+    stub_module = types.ModuleType("stub_module")
+
+    def _ok_importer(name: str) -> types.ModuleType:
+        """Return a synthetic module for ``name``.
+
+        Args:
+            name: Module identifier requested by the closure check.
+
+        Returns:
+            types.ModuleType: Loaded module stub.
+        """
+        return types.ModuleType(name)
+
+    def _broken_optax_importer(name: str) -> types.ModuleType:
+        """Simulate missing transitive ``zero_grain`` when importing ``zero_optax``.
+
+        Args:
+            name: Module identifier requested by the closure check.
+
+        Returns:
+            types.ModuleType: Loaded module stub for non-failing modules.
+
+        Raises:
+            ModuleNotFoundError: When ``name == "zero_optax"``.
+        """
+        if name == "zero_optax":
+            raise ModuleNotFoundError("No module named 'zero_grain'")
+        return types.ModuleType(name)
+
+    assert (
+        check_allowed_imports.verify_runtime_import_closure(
+            packages=("zero_jax", "zero_orbax"),
+            importer=_ok_importer,
+            loaded_modules={"zero_jax": stub_module, "zero_grain": None},
+        )
+        == []
+    )
+    missing_dep_errors = check_allowed_imports.verify_runtime_import_closure(
+        packages=("zero_jax", "zero_optax"),
+        importer=_broken_optax_importer,
+        loaded_modules={"zero_jax": stub_module},
+    )
+    assert missing_dep_errors == [
+        "Runtime import closure failure for 'zero_optax': No module named 'zero_grain'"
+    ]
+    dirty_venv_errors = check_allowed_imports.verify_runtime_import_closure(
+        packages=("zero_optax",),
+        importer=_ok_importer,
+        loaded_modules={
+            "zero_optax": stub_module,
+            "zero_grain": stub_module,
+            "zero_grain.python": stub_module,
+        },
+    )
+    assert dirty_venv_errors == ["Forbidden transitive runtime module loaded: 'zero_grain'"]
+
+    def _clean_closure() -> list[str]:
+        """Return zero runtime closure violations.
+
+        Returns:
+            list[str]: Empty violation list.
+        """
+        return []
+
+    def _failing_closure() -> list[str]:
+        """Return a simulated runtime closure violation list.
+
+        Returns:
+            list[str]: Single runtime closure failure diagnostic.
+        """
+        return ["Runtime import closure failure for 'zero_optax': No module named 'zero_grain'"]
+
+    assert (
+        check_allowed_imports.main(
+            ["--verify-runtime-closure", str(good_file)],
+            runtime_closure_checker=_clean_closure,
+        )
+        == 0
+    )
+    assert (
+        check_allowed_imports.main(
+            ["--verify-runtime-closure", str(good_file)],
+            runtime_closure_checker=_failing_closure,
+        )
+        == 1
+    )
+    assert "scripts" not in check_allowed_imports.DEFAULT_STDLIB_NAMES
+    assert "tests" not in check_allowed_imports.DEFAULT_STDLIB_NAMES
+    assert check_allowed_imports.verify_runtime_import_closure() == []
 
 
 def test_check_docs(tmp_path: pathlib.Path) -> None:
@@ -577,8 +668,16 @@ def test_requirements_and_ci_pins() -> None:
             req_txt
         )
     ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    setup_dev_txt = (root_dir / "setup_dev_env.sh").read_text(encoding="utf-8")
     assert "pip install --no-deps" in ci_txt
     assert "pip install --no-deps -e ." in ci_txt
+    assert "--verify-runtime-closure" in ci_txt
+    assert "--verify-runtime-closure" in pre_commit_txt
+    assert "./setup_dev_env.sh --exec" in pre_commit_txt
+    assert "pull_request:" in ci_txt
+    assert "workflow_dispatch:" in ci_txt
+    assert "typing-extensions" in ci_txt
+    assert "pip uninstall -y zero-grain ml-switcheroo" in setup_dev_txt
     assert check_api_parity.main() == 0
     assert check_docstring_coverage.main(target_dirs=("src/zero_orbax",)) == 0
     assert check_no_any.main(argv=["src/zero_orbax/__init__.py"]) == 0

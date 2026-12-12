@@ -300,8 +300,7 @@ class GrainIteratorProtocol(Protocol):
 class MaskedNodeProtocol(Protocol):
     """Protocol matching ``zero_optax.MaskedNode`` sentinel leaves."""
 
-    @property
-    def __orbax_state_type__(self) -> str:
+    def orbax_state_type(self) -> str:
         """Return the canonical Orbax state type identifier for ``MaskedNode``.
 
         Returns:
