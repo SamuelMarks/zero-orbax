@@ -3,10 +3,11 @@ name: CI
 on:
   push:
     branches: [ master ]
+    tags:
+      - 'v*'
   pull_request:
     branches: [ master ]
   workflow_dispatch:
-
 
 permissions:
   contents: write
@@ -58,17 +59,14 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install build hatchling hatch-requirements-txt editables pre-commit pytest pytest-cov mypy ruff interrogate pydantic absl-py typing-extensions
-        pip install "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
+        grep -v '^ml-ecosystem-snapshots' requirements-dev.txt > /tmp/requirements-dev-filtered.txt
+        pip install -r /tmp/requirements-dev-filtered.txt
         pip install --ignore-requires-python --no-deps \
           "griffelib @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffelib" \
           "griffecli @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffecli" \
           "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest"
-        pip install \
-          "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.9/ml_switcheroo_ir-0.0.9-py3-none-any.whl" \
-          "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl"
-        pip install --no-deps \
-          "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+        grep '^ml-ecosystem-snapshots' requirements-dev.txt > /tmp/requirements-snapshots.txt
+        pip install --no-deps -r /tmp/requirements-snapshots.txt
         pip install --no-deps -e ../zero-jax
         pip install --no-deps -e ../zero-chex
         pip install --no-deps -e ../zero-flax
@@ -111,5 +109,37 @@ jobs:
           exit 1
         fi
 
-    - name: Build Package
-      run: python -m build
+    - name: Build Universal Wheel and Source Distribution
+      run: |
+        python -m build --no-isolation
+        ls -la dist/*-py3-none-any.whl
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Build Universal Wheel
+      run: |
+        python -m pip install --upgrade pip build hatchling hatch-requirements-txt
+        python -m build --wheel --no-isolation --outdir dist
+        ls -la dist/*-py3-none-any.whl
+
+    - name: Publish Universal Wheel to GitHub Releases
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ github.ref_name }}
+        files: dist/*-py3-none-any.whl
+        generate_release_notes: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

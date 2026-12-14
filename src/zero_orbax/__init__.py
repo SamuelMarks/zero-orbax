@@ -7,6 +7,8 @@ saving and restoring machine learning models and their associated states.
 
 from __future__ import annotations
 
+__version__: str = "0.12.12"
+
 from zero_orbax import checkpoint, core, export, types
 
-__all__ = ["checkpoint", "core", "export", "types"]
+__all__ = ["__version__", "checkpoint", "core", "export", "types"]

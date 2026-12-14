@@ -636,11 +636,26 @@ def test_update_badges(tmp_path: pathlib.Path) -> None:
 
 
 def test_requirements_and_ci_pins() -> None:
-    """Verify requirements, CI, and pre-commit configs pin latest wheels and resolve .venv/bin."""
+    """Verify dynamic version, externalized requirements, singular CI tag release, and pre-commit pins."""
+    import zero_orbax
     from scripts import check_api_parity, check_docstring_coverage, check_no_any
 
+    assert zero_orbax.__version__ == "0.12.12"
+    assert zero_orbax.checkpoint.__version__ == zero_orbax.__version__
+    assert "__version__" in zero_orbax.__all__
+
     root_dir = pathlib.Path(__file__).resolve().parent.parent
+    pyproject_txt = (root_dir / "pyproject.toml").read_text(encoding="utf-8")
+    assert "\nversion =" not in pyproject_txt
+    assert 'dynamic = ["version", "dependencies", "optional-dependencies"]' in pyproject_txt
+    assert "[tool.hatch.version]" in pyproject_txt
+    assert 'path = "src/zero_orbax/__init__.py"' in pyproject_txt
+    assert "[tool.hatch.metadata.hooks.requirements_txt]" in pyproject_txt
+    assert 'dev = ["requirements-dev.txt"]' in pyproject_txt
+    assert 'test = ["requirements-test.txt"]' in pyproject_txt
+
     req_txt = (root_dir / "requirements.txt").read_text(encoding="utf-8")
+    req_dev_txt = (root_dir / "requirements-dev.txt").read_text(encoding="utf-8")
     req_test_txt = (root_dir / "requirements-test.txt").read_text(encoding="utf-8")
     pre_commit_txt = (root_dir / ".pre-commit-config.yaml").read_text(encoding="utf-8")
     assert 'PATH="$PWD/.venv/bin:' in pre_commit_txt
@@ -659,16 +674,27 @@ def test_requirements_and_ci_pins() -> None:
         "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl"
         in req_txt
     )
-    assert (
-        "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
-        in req_test_txt
-    )
+    for req_extra in (req_dev_txt, req_test_txt):
+        assert "typing-extensions" in req_extra
+        assert (
+            "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
+            in req_extra
+        )
+        assert (
+            "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+            in req_extra
+        )
+    assert "hatch-requirements-txt" in req_dev_txt
     for sibling_pkg in ("zero-jax", "zero-chex", "zero-flax", "zero-optax"):
         assert f"{sibling_pkg} @ git+https://github.com/SamuelMarks/{sibling_pkg}.git@master" in (
             req_txt
         )
+
+    workflow_files = sorted(p.name for p in (root_dir / ".github" / "workflows").glob("*.y*ml"))
+    assert workflow_files == ["ci.yml"]
     ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     setup_dev_txt = (root_dir / "setup_dev_env.sh").read_text(encoding="utf-8")
+    assert "requirements-dev.txt" in ci_txt
     assert "pip install --no-deps" in ci_txt
     assert "pip install --no-deps -e ." in ci_txt
     assert "--verify-runtime-closure" in ci_txt
@@ -676,7 +702,11 @@ def test_requirements_and_ci_pins() -> None:
     assert "./setup_dev_env.sh --exec" in pre_commit_txt
     assert "pull_request:" in ci_txt
     assert "workflow_dispatch:" in ci_txt
-    assert "typing-extensions" in ci_txt
+    assert "tags:" in ci_txt
+    assert "'v*'" in ci_txt
+    assert "startsWith(github.ref, 'refs/tags/v')" in ci_txt
+    assert "softprops/action-gh-release" in ci_txt
+    assert "*-py3-none-any.whl" in ci_txt
     assert "pip uninstall -y zero-grain ml-switcheroo" in setup_dev_txt
     assert check_api_parity.main() == 0
     assert check_docstring_coverage.main(target_dirs=("src/zero_orbax",)) == 0

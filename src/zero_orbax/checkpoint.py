@@ -13,6 +13,7 @@ import functools as _stdlib_functools
 import logging as _stdlib_logging
 from typing import TypeAlias
 
+from zero_orbax import __version__
 from zero_orbax import export as _export_module
 from zero_orbax._checkpoint.args_lib import _CheckpointArgsBase, args, checkpoint_args
 from zero_orbax._checkpoint.checkpointer_lib import (
@@ -115,8 +116,6 @@ from zero_orbax.types import (
     ValueTransformFn,
 )
 from zero_orbax.types import infer_array_shape as _infer_array_shape
-
-__version__ = "0.6.4"
 
 # Re-exported standard library modules for orbax.checkpoint snapshot compliance
 asyncio = _stdlib_asyncio
