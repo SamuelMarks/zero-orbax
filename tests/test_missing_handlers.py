@@ -220,15 +220,16 @@ def test_composite_checkpoint_handler_and_registry(tmp_path: pathlib.Path) -> No
 
 
 def test_composite_handler_grain_flax_optax(tmp_path: pathlib.Path) -> None:
-    """Test CompositeCheckpointHandler with zero_flax State, zero_optax OptState, and GrainIteratorProtocol.
+    """Test CompositeCheckpointHandler with FlaxStateProtocol, zero_optax OptState, and GrainIteratorProtocol.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
     """
     import zero_chex
-    import zero_flax.nnx as nnx
     import zero_optax as optax
     from zero_jax import numpy as jnp
+
+    from tests._flax_doubles import StubLinear, split_stub_module
 
     class _LocalRangeIterator:
         """Structural ``GrainIteratorProtocol`` yielding integer range elements."""
@@ -281,8 +282,8 @@ def test_composite_handler_grain_flax_optax(tmp_path: pathlib.Path) -> None:
             """
             self._idx = int(state.get("last_seen_indices", {}).get("0", 0))
 
-    lin = nnx.Linear(3, 2, rngs=nnx.Rngs(0))
-    _, state = nnx.split(lin)
+    lin = StubLinear(3, 2, seed=0)
+    _, state = split_stub_module(lin)
     tx = optax.adamw(1e-2)
     opt_state = tx.init({"w": jnp.ones((3, 2), dtype=jnp.float32)})
     dl_iter = _LocalRangeIterator(6)
@@ -300,8 +301,8 @@ def test_composite_handler_grain_flax_optax(tmp_path: pathlib.Path) -> None:
     )
     assert next(dl_iter) == 1
 
-    fresh_lin = nnx.Linear(3, 2, rngs=nnx.Rngs(9))
-    _, fresh_state = nnx.split(fresh_lin)
+    fresh_lin = StubLinear(3, 2, seed=9)
+    _, fresh_state = split_stub_module(fresh_lin)
     fresh_opt_state = tx.init({"w": jnp.zeros((3, 2), dtype=jnp.float32)})
     restored = comp.restore(
         step_dir,

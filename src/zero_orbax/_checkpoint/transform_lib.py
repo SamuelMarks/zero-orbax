@@ -4,30 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import DType
-from zero_flax.nnx.rnglib import RngCount, RngKey
-from zero_flax.nnx.state import State as FlaxState
-from zero_flax.nnx.variables import (
-    BatchStat,
-    Cache,
-    Intermediate,
-    LoRAParam,
-    OptVariable,
-    Param,
-    Rng,
-    RngState,
-    VariableBase,
-    VariableValue,
-)
-from zero_flax.nnx.variables import OptState as FlaxOptState
-from zero_flax.nnx.variables import Variable as FlaxVariable
-from zero_flax.types import MetadataValue
 from zero_jax import numpy as jnp
 from zero_jax.numpy.lax_numpy import _to_tensor as _jax_to_tensor
 
@@ -45,37 +28,303 @@ from zero_orbax.types import (
     FrozenDictProtocol,
     JsonValue,
     MaskedNodeProtocol,
+    MetadataValue,
     MultiValueTransformFn,
     NamedTupleProtocol,
     PyTree,
     ValueTransformFn,
+    VariableValue,
     array_to_nested_list,
     is_array_protocol,
     is_pytree_dict,
 )
 
-_FLAX_VARIABLE_CLASSES: dict[str, type[VariableBase]] = {
-    "Param": Param,
-    "BatchStat": BatchStat,
-    "Cache": Cache,
-    "Intermediate": Intermediate,
-    "LoRAParam": LoRAParam,
-    "OptVariable": OptVariable,
-    "OptState": FlaxOptState,
-    "Rng": Rng,
-    "RngState": RngState,
-    "RngCount": RngCount,
-    "RngKey": RngKey,
-    "Variable": FlaxVariable,
-}
+
+def _pytree_values_equal(left: PyTree, right: PyTree) -> bool:
+    """Compare two PyTree nodes structurally and numerically without array truth-value ambiguity.
+
+    Args:
+        left: Left PyTree value.
+        right: Right PyTree value.
+
+    Returns:
+        bool: ``True`` if both PyTree values represent equal structures and leaf values.
+    """
+    if is_array_protocol(left) and is_array_protocol(right):
+        return bool(
+            left.shape == right.shape
+            and str(left.dtype) == str(right.dtype)
+            and array_to_nested_list(left) == array_to_nested_list(right)
+        )
+    if is_array_protocol(left) or is_array_protocol(right):
+        return False
+    if isinstance(left, FlaxVariableProtocol) and isinstance(right, FlaxVariableProtocol):
+        return dict(left.metadata) == dict(right.metadata) and _pytree_values_equal(
+            left.value, right.value
+        )
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return set(left.keys()) == set(right.keys()) and all(
+            _pytree_values_equal(left[k], right[k]) for k in left
+        )
+    return bool(left == right)
+
+
+class _RestoredVariable:
+    """Lightweight protocol-conforming container for restored Flax NNX ``Variable`` leaves."""
+
+    def __init__(
+        self,
+        value: VariableValue,
+        var_type: str = "Variable",
+        *,
+        metadata: Mapping[str, MetadataValue] | None = None,
+    ) -> None:
+        """Initialize a restored variable container.
+
+        Args:
+            value: Underlying array or scalar value stored in the variable.
+            var_type: Recorded variable subclass identifier (e.g. ``"Param"``). Defaults to ``"Variable"``.
+            metadata: Optional variable metadata mapping. Defaults to None.
+        """
+        self.value: PyTree = value
+        self.var_type: str = var_type
+        self._metadata: dict[str, MetadataValue] = dict(metadata) if metadata is not None else {}
+
+    @property
+    def metadata(self) -> Mapping[str, PyTree]:
+        """Return a shallow dictionary copy of the variable metadata.
+
+        Returns:
+            Mapping[str, PyTree]: Variable metadata dictionary.
+        """
+        return dict(self._metadata)
+
+    def copy(self) -> _RestoredVariable:
+        """Return a shallow copy of this variable container.
+
+        Returns:
+            _RestoredVariable: Copied variable container preserving ``var_type`` and ``metadata``.
+        """
+        return _RestoredVariable(self.value, var_type=self.var_type, metadata=self._metadata)
+
+    def replace(self, value: PyTree = None, **kwargs: PyTree) -> _RestoredVariable:
+        """Return a new variable container with updated ``value`` or metadata overrides.
+
+        Args:
+            value: Optional replacement value; preserves ``self.value`` when ``None``. Defaults to None.
+            **kwargs: Additional metadata key-value overrides.
+
+        Returns:
+            _RestoredVariable: Updated variable container.
+        """
+        next_value = self.value if value is None else value
+        merged_meta = dict(self._metadata)
+        merged_meta.update(_coerce_flax_metadata(kwargs))
+        return _RestoredVariable(next_value, var_type=self.var_type, metadata=merged_meta)
+
+    def __eq__(self, other: _RestoredVariable | PyTree) -> bool:
+        """Compare structural equality against another ``FlaxVariableProtocol`` container.
+
+        Args:
+            other: Candidate variable or PyTree value to compare.
+
+        Returns:
+            bool: ``True`` when variable type, metadata, and inner value match.
+        """
+        if not isinstance(other, FlaxVariableProtocol):
+            return False
+        other_type = (
+            other.var_type if isinstance(other, _RestoredVariable) else type(other).__name__
+        )
+        return (
+            self.var_type == other_type
+            and dict(self.metadata) == dict(other.metadata)
+            and _pytree_values_equal(self.value, other.value)
+        )
+
+    def __repr__(self) -> str:
+        """Render a deterministic string representation of this restored variable.
+
+        Returns:
+            str: Formatted summary of ``var_type``, ``value``, and ``metadata``.
+        """
+        return (
+            f"_RestoredVariable(var_type={self.var_type!r}, value={self.value!r}, "
+            f"metadata={self._metadata!r})"
+        )
+
+
+class _RestoredState(Mapping[str, PyTree]):
+    """Lightweight protocol-conforming hierarchical mapping for restored Flax NNX ``State`` nodes."""
+
+    def __init__(self, mapping: Mapping[str, PyTree] | None = None) -> None:
+        """Initialize a restored state container from an optional key-value mapping.
+
+        Args:
+            mapping: Optional initial mapping of state keys to PyTree values. Defaults to None.
+        """
+        self._entries: dict[str, PyTree] = {}
+        if mapping is not None:
+            self.update(mapping)
+
+    def __getitem__(self, key: str) -> PyTree:
+        """Retrieve a state entry by key.
+
+        Args:
+            key: State entry key.
+
+        Returns:
+            PyTree: Stored value under ``key``.
+        """
+        return self._entries[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over top-level state keys.
+
+        Returns:
+            Iterator[str]: Iterator of state entry keys.
+        """
+        return iter(self._entries)
+
+    def __len__(self) -> int:
+        """Return the number of top-level entries in this state.
+
+        Returns:
+            int: Top-level entry count.
+        """
+        return len(self._entries)
+
+    def flat_state(self) -> dict[str, PyTree]:
+        """Flatten nested state containers into a dot-delimited path dictionary.
+
+        Returns:
+            dict[str, PyTree]: Flattened ``"path.to.leaf" -> leaf`` mapping.
+        """
+        flat: dict[str, PyTree] = {}
+        for key, val in self._entries.items():
+            if isinstance(val, FlaxStateProtocol):
+                for sub_key, sub_val in val.flat_state().items():
+                    flat[f"{key}.{sub_key}"] = sub_val
+            else:
+                flat[key] = val
+        return flat
+
+    def update(self, other: FlaxStateProtocol | Mapping[str, PyTree]) -> None:
+        """Update this state in-place from another state or key-value mapping.
+
+        Args:
+            other: Source ``FlaxStateProtocol`` or ``Mapping`` to merge in-place.
+        """
+        for key, val in other.items():
+            existing = self._entries.get(str(key))
+            if isinstance(existing, FlaxStateProtocol) and isinstance(
+                val, (FlaxStateProtocol, Mapping)
+            ):
+                existing.update(val)
+            else:
+                self._entries[str(key)] = val
+
+    def __eq__(self, other: _RestoredState | PyTree) -> bool:
+        """Compare structural equality against another state or mapping.
+
+        Args:
+            other: Candidate ``FlaxStateProtocol`` or PyTree value to compare.
+
+        Returns:
+            bool: ``True`` if ``other`` is a state or mapping with equal entries.
+        """
+        if isinstance(other, (FlaxStateProtocol, Mapping)):
+            return _pytree_values_equal(self._entries, dict(other.items()))
+        return False
+
+    def __repr__(self) -> str:
+        """Render a deterministic string representation of this restored state.
+
+        Returns:
+            str: Formatted summary of state entries.
+        """
+        return f"_RestoredState({self._entries!r})"
+
+
+class _RestoredFrozenDict(Mapping[str, PyTree]):
+    """Lightweight protocol-conforming immutable mapping for restored Flax ``FrozenDict`` nodes."""
+
+    def __init__(self, mapping: Mapping[str, PyTree] | None = None) -> None:
+        """Initialize a restored frozen dictionary from an optional key-value mapping.
+
+        Args:
+            mapping: Optional initial mapping of string keys to PyTree values. Defaults to None.
+        """
+        self._entries: dict[str, PyTree] = (
+            {str(k): v for k, v in mapping.items()} if mapping is not None else {}
+        )
+
+    def __getitem__(self, key: str) -> PyTree:
+        """Retrieve an entry by key.
+
+        Args:
+            key: Mapping key.
+
+        Returns:
+            PyTree: Stored value under ``key``.
+        """
+        return self._entries[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over top-level keys in the frozen mapping.
+
+        Returns:
+            Iterator[str]: Iterator over mapping keys.
+        """
+        return iter(self._entries)
+
+    def __len__(self) -> int:
+        """Return the number of top-level entries in the frozen mapping.
+
+        Returns:
+            int: Top-level entry count.
+        """
+        return len(self._entries)
+
+    def unfreeze(self) -> dict[str, PyTree]:
+        """Return a recursively mutable dictionary copy of this frozen mapping.
+
+        Returns:
+            dict[str, PyTree]: Mutable nested dictionary copy.
+        """
+        return {
+            k: (dict(v.unfreeze()) if isinstance(v, FrozenDictProtocol) else v)
+            for k, v in self._entries.items()
+        }
+
+    def __eq__(self, other: _RestoredFrozenDict | PyTree) -> bool:
+        """Compare structural equality against another frozen dictionary or mapping.
+
+        Args:
+            other: Candidate ``FrozenDictProtocol`` or PyTree value to compare.
+
+        Returns:
+            bool: ``True`` if ``other`` is a mapping with equal entries.
+        """
+        if isinstance(other, (FrozenDictProtocol, Mapping)):
+            return _pytree_values_equal(self._entries, dict(other.items()))
+        return False
+
+    def __repr__(self) -> str:
+        """Render a deterministic string representation of this restored frozen dictionary.
+
+        Returns:
+            str: Formatted summary of frozen entries.
+        """
+        return f"_RestoredFrozenDict({self._entries!r})"
 
 
 def _instantiate_flax_variable(
     var_type: str,
     val: VariableValue,
     meta: Mapping[str, MetadataValue],
-) -> VariableBase:
-    """Instantiate a ``zero_flax.nnx.Variable`` subclass from its ``var_type`` tag.
+) -> _RestoredVariable:
+    """Instantiate a protocol-conforming restored variable container from its ``var_type`` tag.
 
     Args:
         var_type: Runtime class name of the ``Variable`` subclass.
@@ -83,32 +332,19 @@ def _instantiate_flax_variable(
         meta: Coerced variable metadata dictionary.
 
     Returns:
-        VariableBase: Constructed ``Variable`` subclass instance.
+        _RestoredVariable: Constructed protocol-conforming variable container.
     """
     if var_type == "RngCount":
         count_val = int(val) if isinstance(val, (int, float, bool)) else 0
-        return RngCount(count_val, **meta)
+        return _RestoredVariable(count_val, var_type="RngCount", metadata=meta)
     if var_type == "RngKey":
         key_val = (
             val
             if isinstance(val, jnp.ndarray)
             else jnp.ndarray(ensure_tensor(compiler_ops.asarray(0, dtype=CompilerDType.int32)))
         )
-        return RngKey(key_val, **meta)
-    cls_map: dict[str, type[FlaxVariable[VariableValue]]] = {
-        "Param": Param,
-        "BatchStat": BatchStat,
-        "Cache": Cache,
-        "Intermediate": Intermediate,
-        "LoRAParam": LoRAParam,
-        "OptVariable": OptVariable,
-        "OptState": FlaxOptState,
-        "Rng": Rng,
-        "RngState": RngState,
-        "Variable": FlaxVariable,
-    }
-    var_cls = cls_map.get(var_type, FlaxVariable)
-    return var_cls(val, **meta)
+        return _RestoredVariable(key_val, var_type="RngKey", metadata=meta)
+    return _RestoredVariable(val, var_type=var_type, metadata=meta)
 
 
 _OPTAX_STATE_FACTORIES: dict[str, Callable[[Sequence[PyTree]], PyTree]] = {}
@@ -314,50 +550,64 @@ def _reconstruct_array_leaf(
     return jnp.reshape(jnp.asarray(raw_input, dtype=resolved_dt), shape)
 
 
-def _build_flax_state(entries: Mapping[str, PyTree], template: PyTree = None) -> FlaxState:
-    """Construct a ``zero_flax.nnx.State`` from unpacked entries and optionally update ``template``.
+def _build_flax_state(
+    entries: Mapping[str, PyTree],
+    template: PyTree = None,
+) -> FlaxStateProtocol:
+    """Construct a ``FlaxStateProtocol`` mapping from unpacked entries.
+
+    When ``template`` satisfies ``FlaxStateProtocol``, instantiates the matching
+    template class so callers receive their concrete state container type.
 
     Args:
         entries: Mapping of state keys to unpacked values.
-        template: Optional target ``State`` template to update in-place. Defaults to None.
+        template: Optional target ``FlaxStateProtocol`` template guiding reconstruction. Defaults to None.
 
     Returns:
-        FlaxState: Reconstructed ``zero_flax.nnx.State`` instance.
+        FlaxStateProtocol: Reconstructed ``FlaxStateProtocol`` instance.
     """
-    state_obj = FlaxState()
-    state_tree: PyTree = state_obj
-    assert isinstance(state_tree, FlaxStateProtocol)
     coerced_entries: dict[str, PyTree] = {}
     for k, v in entries.items():
         if isinstance(
-            v, (FlaxState, FlaxVariable, VariableBase, MaskedNodeProtocol)
+            v, (FlaxStateProtocol, FlaxVariableProtocol, MaskedNodeProtocol)
         ) or is_pytree_dict(v):
             coerced_entries[str(k)] = v
         else:
             coerced_entries[str(k)] = _coerce_flax_variable_value(v)
-    state_tree.update(coerced_entries)
-    _ = template
-    return state_obj
+    if isinstance(template, FlaxStateProtocol) and not isinstance(template, _RestoredState):
+        state_factory: Callable[[], FlaxStateProtocol] = type(template)
+        rebuilt_state = state_factory()
+        rebuilt_state.update(coerced_entries)
+        return rebuilt_state
+    return _RestoredState(coerced_entries)
 
 
-def _build_frozen_dict(entries: Mapping[str, PyTree]) -> PyTree:
-    """Construct a ``zero_flax.core.FrozenDict`` from unpacked entries.
+def _build_frozen_dict(
+    entries: Mapping[str, PyTree],
+    template: PyTree = None,
+) -> FrozenDictProtocol:
+    """Construct a ``FrozenDictProtocol`` mapping from unpacked entries.
+
+    When ``template`` satisfies ``FrozenDictProtocol``, instantiates the matching
+    template class so callers receive their concrete frozen mapping type.
 
     Args:
         entries: Mapping of keys to unpacked PyTree values.
+        template: Optional target ``FrozenDictProtocol`` template guiding reconstruction. Defaults to None.
 
     Returns:
-        PyTree: Reconstructed ``FrozenDict`` instance.
+        FrozenDictProtocol: Reconstructed ``FrozenDictProtocol`` instance.
     """
-    from zero_flax.core import FrozenDict, FrozenEntry
-
-    typed_entries: dict[str, FrozenEntry] = {}
+    typed_entries: dict[str, PyTree] = {}
     for k, v in entries.items():
-        if isinstance(v, (FrozenDict, FlaxVariable)):
+        if isinstance(v, (FrozenDictProtocol, FlaxVariableProtocol)):
             typed_entries[str(k)] = v
         else:
             typed_entries[str(k)] = _coerce_flax_variable_value(v)
-    return FrozenDict(typed_entries)
+    if isinstance(template, FrozenDictProtocol) and not isinstance(template, _RestoredFrozenDict):
+        fd_factory: Callable[[Mapping[str, PyTree]], FrozenDictProtocol] = type(template)
+        return fd_factory(typed_entries)
+    return _RestoredFrozenDict(typed_entries)
 
 
 def _extract_save_args_metadata(save_args_tree: PyTree) -> dict[str, JsonValue] | None:
@@ -459,7 +709,8 @@ def _apply_restore_args_tree(restored: PyTree, restore_args_tree: PyTree) -> PyT
         )
     if isinstance(restored, FrozenDictProtocol) and is_pytree_dict(restore_args_tree):
         return _build_frozen_dict(
-            {k: _apply_restore_args_tree(v, restore_args_tree.get(k)) for k, v in restored.items()}
+            {k: _apply_restore_args_tree(v, restore_args_tree.get(k)) for k, v in restored.items()},
+            restored,
         )
     if is_pytree_dict(restored) and is_pytree_dict(restore_args_tree):
         return {
@@ -790,11 +1041,12 @@ class transform_utils:
 
 
 __all__ = [
-    "FlaxVariable",
     "RestoreTransform",
     "Transform",
-    "_FLAX_VARIABLE_CLASSES",
     "_OPTAX_STATE_FACTORIES",
+    "_RestoredFrozenDict",
+    "_RestoredState",
+    "_RestoredVariable",
     "_apply_restore_args_tree",
     "_apply_save_args_tree",
     "_build_flax_state",
@@ -805,6 +1057,7 @@ __all__ = [
     "_get_by_path",
     "_instantiate_flax_variable",
     "_pack_optax_node",
+    "_pytree_values_equal",
     "_reconstruct_array_leaf",
     "_resolve_compiler_dtype",
     "_unpack_optax_node",

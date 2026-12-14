@@ -15,7 +15,6 @@ ALLOWED_RUNTIME_PACKAGES: frozenset[str] = frozenset(
         "ml_switcheroo_ir",
         "ml_switcheroo_compiler",
         "zero_chex",
-        "zero_flax",
         "zero_optax",
         "zero_jax",
         "zero_orbax",
@@ -35,6 +34,7 @@ ALLOWED_DEV_ONLY_PACKAGES: frozenset[str] = frozenset(
 FORBIDDEN_PACKAGES_EVERYWHERE: frozenset[str] = frozenset(
     {
         "ml_switcheroo",
+        "zero_flax",
         "zero_grain",
     }
 )

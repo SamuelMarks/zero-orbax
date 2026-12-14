@@ -11,9 +11,9 @@ from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import LogicalMesh, PartitionSpec
-from zero_flax.core import FrozenDict
 from zero_jax import numpy as jnp
 
+from tests._flax_doubles import StubFrozenDict as FrozenDict
 from zero_orbax.checkpoint import (
     AbstractCheckpointer,
     AbstractCheckpointManager,

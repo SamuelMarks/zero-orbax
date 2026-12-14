@@ -7,15 +7,14 @@ import pathlib
 from typing import NamedTuple
 
 import pytest
-import zero_flax.nnx as nnx
 from ml_switcheroo_ir import PartitionSpec
-from zero_flax.core import FrozenDict
 from zero_jax import numpy as jnp
 
 import zero_orbax
 import zero_orbax.checkpoint as zcp
 import zero_orbax.export as zexp
 from scripts import check_compliance
+from tests._flax_doubles import Param, StubFrozenDict, StubState
 from zero_orbax.core import SerializedArray
 from zero_orbax.types import PyTree
 
@@ -161,9 +160,9 @@ def test_checkpoint_utils_and_msgpack_utils(tmp_path: pathlib.Path) -> None:
     """
     arr = jnp.asarray([1.0, 2.0])
     ser_arr = SerializedArray(data=b"\x00\x01", shape=(2,), dtype="uint8")
-    flax_var = nnx.Param(jnp.asarray([3.0, 4.0]))
-    flax_state = nnx.State({"w": flax_var})
-    fdict = FrozenDict({"k": 5})
+    flax_var = Param(jnp.asarray([3.0, 4.0]))
+    flax_state = StubState({"w": flax_var})
+    fdict = StubFrozenDict({"k": 5})
     nt = _SamplePair(alpha=1, beta=2.5)
 
     complex_target: dict[str, PyTree] = {

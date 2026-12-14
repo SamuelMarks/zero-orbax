@@ -393,16 +393,20 @@ def test_apply_transformations_tuple_path_and_restore_args() -> None:
 
 
 def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None:
-    """Test saving and restoring zero_flax State, Variable, and FrozenDict with zero_chex validation.
+    """Test saving and restoring FlaxStateProtocol, FlaxVariableProtocol, and FrozenDictProtocol.
 
     Args:
         tmp_path: Temporary pytest directory.
     """
     import zero_chex.trees as chex
-    import zero_flax.nnx as nnx
-    from zero_flax.core import FrozenDict
     from zero_jax import numpy as jnp
 
+    from tests._flax_doubles import BatchStat, Cache, Param, StubFrozenDict, StubState
+    from zero_orbax._checkpoint.transform_lib import (
+        _RestoredFrozenDict,
+        _RestoredState,
+        _RestoredVariable,
+    )
     from zero_orbax.checkpoint import (
         ArrayRestoreArgs,
         BasePyTreeCheckpointHandler,
@@ -412,14 +416,21 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
         args,
     )
     from zero_orbax.core import SerializedArray
-    from zero_orbax.types import ArrayProtocol, DType, array_to_nested_list
+    from zero_orbax.types import (
+        ArrayProtocol,
+        DType,
+        FlaxStateProtocol,
+        FlaxVariableProtocol,
+        FrozenDictProtocol,
+        array_to_nested_list,
+    )
 
-    state = nnx.State(
+    state = StubState(
         {
-            "kernel": nnx.Param(jnp.array([[1.0, 2.0], [3.0, 4.0]], dtype=jnp.float32), tag="w"),
-            "sub": nnx.State(
+            "kernel": Param(jnp.array([[1.0, 2.0], [3.0, 4.0]], dtype=jnp.float32), tag="w"),
+            "sub": StubState(
                 {
-                    "running_mean": nnx.BatchStat(jnp.array([0.5, -0.5], dtype=jnp.float32)),
+                    "running_mean": BatchStat(jnp.array([0.5, -0.5], dtype=jnp.float32)),
                     "scalar_val": 7,
                 }
             ),
@@ -431,19 +442,52 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
     pt_cp.save(ckpt_dir, state)
 
     restored_no_tmpl = pt_cp.restore(ckpt_dir)
-    assert isinstance(restored_no_tmpl, nnx.State)
-    assert isinstance(restored_no_tmpl["kernel"], nnx.Param)
-    assert restored_no_tmpl["kernel"].metadata.get("tag") == "w"
-    assert isinstance(restored_no_tmpl["sub"], nnx.State)
-    assert isinstance(restored_no_tmpl["sub"]["running_mean"], nnx.BatchStat)
-    chex.assert_trees_all_close(restored_no_tmpl, state)
+    assert isinstance(restored_no_tmpl, _RestoredState)
+    assert isinstance(restored_no_tmpl, FlaxStateProtocol)
+    assert len(restored_no_tmpl) == 2
+    assert list(restored_no_tmpl) == ["kernel", "sub"]
+    assert set(restored_no_tmpl.keys()) == {"kernel", "sub"}
+    assert len(list(restored_no_tmpl.values())) == 2
+    assert "_RestoredState" in repr(restored_no_tmpl)
+    assert restored_no_tmpl == state
+    assert restored_no_tmpl != "not_a_state"
+    kernel_restored = restored_no_tmpl["kernel"]
+    assert isinstance(kernel_restored, _RestoredVariable)
+    assert isinstance(kernel_restored, FlaxVariableProtocol)
+    assert kernel_restored.var_type == "Param"
+    assert kernel_restored.metadata.get("tag") == "w"
+    assert kernel_restored.copy() == kernel_restored
+    assert kernel_restored.replace(tag="w2").metadata.get("tag") == "w2"
+    assert kernel_restored.replace(value=99).value == 99
+    assert kernel_restored == state["kernel"]
+    assert kernel_restored != "not_a_var"
+    assert kernel_restored != _RestoredVariable(99, var_type="Param", metadata={"tag": "w"})
+    assert "_RestoredVariable" in repr(kernel_restored)
+    sub_restored = restored_no_tmpl["sub"]
+    assert isinstance(sub_restored, _RestoredState)
+    running_mean_restored = sub_restored["running_mean"]
+    assert isinstance(running_mean_restored, _RestoredVariable)
+    assert running_mean_restored.var_type == "BatchStat"
+    chex.assert_trees_all_close(restored_no_tmpl.flat_state(), state.flat_state())
 
-    target_state = nnx.State(
+    # Verify re-saving _RestoredState / _RestoredVariable preserves var_type tags and nested update
+    resave_dir = tmp_path / "flax_resave_pt"
+    pt_cp.save(resave_dir, restored_no_tmpl)
+    restored_again = pt_cp.restore(resave_dir)
+    assert isinstance(restored_again, _RestoredState)
+    assert restored_again == restored_no_tmpl
+    empty_restored_state = _RestoredState()
+    assert len(empty_restored_state) == 0
+    restored_again.update({"sub": {"scalar_val": 11}})
+    assert isinstance(restored_again["sub"], _RestoredState)
+    assert restored_again["sub"]["scalar_val"] == 11
+
+    target_state = StubState(
         {
-            "kernel": nnx.Param(jnp.zeros((2, 2), dtype=jnp.float32)),
-            "sub": nnx.State(
+            "kernel": Param(jnp.zeros((2, 2), dtype=jnp.float32)),
+            "sub": StubState(
                 {
-                    "running_mean": nnx.BatchStat(jnp.zeros((2,), dtype=jnp.float32)),
+                    "running_mean": BatchStat(jnp.zeros((2,), dtype=jnp.float32)),
                     "scalar_val": 0,
                 }
             ),
@@ -453,7 +497,7 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
     std_dir = tmp_path / "flax_state_std"
     std_cp.save(std_dir, args.StandardSave(state))
     restored_with_tmpl = std_cp.restore(std_dir, item=target_state)
-    assert isinstance(restored_with_tmpl, nnx.State)
+    assert isinstance(restored_with_tmpl, StubState)
     chex.assert_trees_all_close(restored_with_tmpl, state)
     chex.assert_trees_all_close(target_state, state)
 
@@ -466,52 +510,78 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
     }
     handler = PyTreeCheckpointHandler()
     restored_coerced = handler.restore(std_dir, item=target_state, restore_args=restore_args_tree)
-    assert isinstance(restored_coerced, nnx.State)
+    assert isinstance(restored_coerced, StubState)
+    assert isinstance(
+        handler.restore(std_dir, restore_args=restore_args_tree),
+        _RestoredState,
+    )
     assert handler.structure(std_dir) is not None
     assert handler.structure(None) is None
 
-    fd = FrozenDict(
+    fd = StubFrozenDict(
         {
             "weights": jnp.array([10.0, 20.0], dtype=jnp.float32),
-            "nested": FrozenDict({"bias": jnp.array([1.0], dtype=jnp.float32)}),
-            "var_leaf": nnx.Cache(jnp.array([2.0], dtype=jnp.float32)),
+            "nested": StubFrozenDict({"bias": jnp.array([1.0], dtype=jnp.float32)}),
+            "var_leaf": Cache(jnp.array([2.0], dtype=jnp.float32)),
         }
     )
     fd_dir = tmp_path / "frozendict_ckpt"
     pt_cp.save(fd_dir, fd)
     restored_fd = pt_cp.restore(fd_dir)
-    assert isinstance(restored_fd, FrozenDict)
-    assert isinstance(restored_fd["nested"], FrozenDict)
+    assert isinstance(restored_fd, _RestoredFrozenDict)
+    assert isinstance(restored_fd, FrozenDictProtocol)
+    assert len(restored_fd) == 3
+    assert set(restored_fd) == {"weights", "nested", "var_leaf"}
+    assert "_RestoredFrozenDict" in repr(restored_fd)
+    assert restored_fd == fd
+    assert restored_fd != "not_a_frozendict"
+    assert len(_RestoredFrozenDict()) == 0
+    assert isinstance(
+        handler.restore(fd_dir, restore_args={"weights": ArrayRestoreArgs(dtype="float32")}),
+        _RestoredFrozenDict,
+    )
+    assert isinstance(restored_fd["nested"], _RestoredFrozenDict)
     chex.assert_trees_all_close(restored_fd.unfreeze(), fd.unfreeze())
 
-    tmpl_fd = FrozenDict(
+    tmpl_fd = StubFrozenDict(
         {
             "weights": jnp.zeros((2,), dtype=jnp.float32),
-            "nested": FrozenDict({"bias": jnp.zeros((1,), dtype=jnp.float32)}),
-            "var_leaf": nnx.Cache(jnp.zeros((1,), dtype=jnp.float32)),
+            "nested": StubFrozenDict({"bias": jnp.zeros((1,), dtype=jnp.float32)}),
+            "var_leaf": Cache(jnp.zeros((1,), dtype=jnp.float32)),
         }
     )
     restored_fd_tmpl = pt_cp.restore(fd_dir, item=tmpl_fd)
-    assert isinstance(restored_fd_tmpl, FrozenDict)
+    assert isinstance(restored_fd_tmpl, StubFrozenDict)
     chex.assert_trees_all_close(restored_fd_tmpl.unfreeze(), fd.unfreeze())
 
     base_h = BasePyTreeCheckpointHandler()
     base_dir = tmp_path / "base_pytree"
     base_h.save(base_dir, state)
-    assert isinstance(base_h.restore(base_dir), nnx.State)
+    assert isinstance(base_h.restore(base_dir), _RestoredState)
     assert base_h.restore(None, item=state) is state
-    assert isinstance(base_h.structure(base_dir), nnx.State)
+    assert isinstance(base_h.structure(base_dir), _RestoredState)
     assert base_h.structure(None) is None
 
-    unpacked_plain_to_state = base_h._unpack_pytree(
-        {"kernel": [1.0, 2.0]}, nnx.State({"kernel": [0.0, 0.0]})
+    unpacked_state_to_state = base_h._unpack_pytree(
+        _RestoredState({"kernel": [1.0, 2.0]}),
+        StubState({"kernel": [0.0, 0.0]}),
     )
-    assert isinstance(unpacked_plain_to_state, nnx.State)
+    assert isinstance(unpacked_state_to_state, StubState)
+    unpacked_state_to_dict = base_h._unpack_pytree(
+        _RestoredState({"kernel": [1.0, 2.0]}),
+        {"kernel": [0.0, 0.0]},
+    )
+    assert isinstance(unpacked_state_to_dict, _RestoredState)
+
+    unpacked_plain_to_state = base_h._unpack_pytree(
+        {"kernel": [1.0, 2.0]}, StubState({"kernel": [0.0, 0.0]})
+    )
+    assert isinstance(unpacked_plain_to_state, StubState)
     unpacked_plain_to_fd = base_h._unpack_pytree(
         {"a": {"b": 1}},
-        FrozenDict({"a": FrozenDict({"b": 0})}),
+        StubFrozenDict({"a": StubFrozenDict({"b": 0})}),
     )
-    assert isinstance(unpacked_plain_to_fd, FrozenDict)
+    assert isinstance(unpacked_plain_to_fd, StubFrozenDict)
 
     sa = SerializedArray([1.0, 2.0], shape=(2,), dtype="float32")
     packed_sa = base_h._pack_pytree(sa)
@@ -519,19 +589,21 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
     assert isinstance(base_h._unpack_pytree(sa, sa), SerializedArray)
     assert isinstance(base_h._unpack_pytree(sa, None), jnp.ndarray)
     assert isinstance(
-        base_h._pack_pytree(nnx.Param(sa)),
+        base_h._pack_pytree(Param(sa)),
         dict,
     )
     unpacked_var_from_sa = base_h._unpack_pytree(
         {"__zero_flax_variable__": True, "var_type": "Param", "value": sa, "metadata": {"k": 1}},
         None,
     )
-    assert isinstance(unpacked_var_from_sa, nnx.Param)
+    assert isinstance(unpacked_var_from_sa, _RestoredVariable)
+    assert unpacked_var_from_sa.var_type == "Param"
     unpacked_var_non_dict_meta = base_h._unpack_pytree(
         {"__zero_flax_variable__": True, "var_type": "Param", "value": 1.0, "metadata": None},
         None,
     )
-    assert isinstance(unpacked_var_non_dict_meta, nnx.Param)
+    assert isinstance(unpacked_var_non_dict_meta, _RestoredVariable)
+    assert unpacked_var_non_dict_meta.var_type == "Param"
 
     non_strict_args: PyTree = {
         "kernel": ArrayRestoreArgs(shape=(2, 2), dtype="float32", strict=False),
@@ -542,7 +614,7 @@ def test_flax_state_and_frozendict_checkpointing(tmp_path: pathlib.Path) -> None
     }
     assert isinstance(
         handler.restore(std_dir, item=target_state, restore_args=non_strict_args),
-        nnx.State,
+        StubState,
     )
 
     from zero_chex.types import ZeroArray
@@ -583,10 +655,11 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
         tmp_path: Temporary pytest directory.
     """
     import zero_chex.trees as chex
-    import zero_flax.nnx as nnx
     import zero_optax as optax
     from zero_jax import numpy as jnp
 
+    from tests._flax_doubles import OptState, OptVariable, Param, RngCount, RngKey, StubState
+    from zero_orbax._checkpoint.transform_lib import _RestoredState, _RestoredVariable
     from zero_orbax.checkpoint import (
         BasePyTreeCheckpointHandler,
         CheckpointManager,
@@ -676,41 +749,41 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
 
     raw_rng_key = jnp.array([0, 7], dtype=jnp.int32)
     assert isinstance(raw_rng_key, jnp.ndarray)
-    rng_state = nnx.State(
+    rng_state = StubState(
         {
-            "cnt": nnx.RngCount(3),
-            "key": nnx.RngKey(raw_rng_key),
-            "opt_var": nnx.OptVariable(jnp.array([1.0], dtype=jnp.float32)),
-            "opt_st": nnx.OptState(jnp.array([2.0], dtype=jnp.float32)),
+            "cnt": RngCount(3),
+            "key": RngKey(raw_rng_key),
+            "opt_var": OptVariable(jnp.array([1.0], dtype=jnp.float32)),
+            "opt_st": OptState(jnp.array([2.0], dtype=jnp.float32)),
         }
     )
     rng_dir = tmp_path / "rng_vars_ckpt"
     pt_cp.save(rng_dir, rng_state)
     restored_rng = pt_cp.restore(rng_dir)
-    assert isinstance(restored_rng, nnx.State)
-    assert isinstance(restored_rng["cnt"], nnx.RngCount)
-    assert isinstance(restored_rng["key"], nnx.RngKey)
-    assert isinstance(restored_rng["opt_var"], nnx.OptVariable)
-    assert isinstance(restored_rng["opt_st"], nnx.OptState)
-    assert isinstance(
-        base_h._unpack_pytree(
-            {
-                "__zero_flax_variable__": True,
-                "var_type": "RngCount",
-                "value": "bad",
-                "metadata": {},
-            },
-            None,
-        ),
-        nnx.RngCount,
+    assert isinstance(restored_rng, _RestoredState)
+    assert isinstance(restored_rng["cnt"], _RestoredVariable)
+    assert restored_rng["cnt"].var_type == "RngCount"
+    assert isinstance(restored_rng["key"], _RestoredVariable)
+    assert restored_rng["key"].var_type == "RngKey"
+    assert isinstance(restored_rng["opt_var"], _RestoredVariable)
+    assert restored_rng["opt_var"].var_type == "OptVariable"
+    assert isinstance(restored_rng["opt_st"], _RestoredVariable)
+    assert restored_rng["opt_st"].var_type == "OptState"
+    bad_cnt = base_h._unpack_pytree(
+        {
+            "__zero_flax_variable__": True,
+            "var_type": "RngCount",
+            "value": "bad",
+            "metadata": {},
+        },
+        None,
     )
-    assert isinstance(
-        base_h._unpack_pytree(
-            {"__zero_flax_variable__": True, "var_type": "RngKey", "value": 5, "metadata": {}},
-            None,
-        ),
-        nnx.RngKey,
+    assert isinstance(bad_cnt, _RestoredVariable) and bad_cnt.var_type == "RngCount"
+    coerced_rk = base_h._unpack_pytree(
+        {"__zero_flax_variable__": True, "var_type": "RngKey", "value": 5, "metadata": {}},
+        None,
     )
+    assert isinstance(coerced_rk, _RestoredVariable) and coerced_rk.var_type == "RngKey"
 
     assert args.has_registered_args(PyGrainCheckpointHandler)
     assert (
@@ -726,7 +799,7 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
     assert next(data_iter) == 0
     assert next(data_iter) == 1
 
-    model_state = nnx.State({"w": nnx.Param(jnp.array([2.0, 4.0], dtype=jnp.float32))})
+    model_state = StubState({"w": Param(jnp.array([2.0, 4.0], dtype=jnp.float32))})
     comp_dir = tmp_path / "composite_mgr"
     mgr = CheckpointManager(comp_dir)
     assert mgr.save(
@@ -740,7 +813,7 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
     assert next(data_iter) == 2
     assert next(data_iter) == 3
 
-    target_model = nnx.State({"w": nnx.Param(jnp.zeros((2,), dtype=jnp.float32))})
+    target_model = StubState({"w": Param(jnp.zeros((2,), dtype=jnp.float32))})
     target_opt = tx.init(params)
     restored_comp = mgr.restore(
         1,
@@ -751,7 +824,7 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
         },
     )
     assert isinstance(restored_comp, dict)
-    assert isinstance(restored_comp["model"], nnx.State)
+    assert isinstance(restored_comp["model"], StubState)
     chex.assert_trees_all_close(restored_comp["model"], model_state)
     assert type(restored_comp["opt"]) is type(updated_opt_state)
     assert next(data_iter) == 2
@@ -777,20 +850,28 @@ def test_optax_and_grain_composite_checkpointing(tmp_path: pathlib.Path) -> None
 
 
 def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
-    """Test comprehensive 6-repo round-trip checkpointing across jax, chex, flax, grain, optax, and orbax.
+    """Test comprehensive ecosystem round-trip checkpointing across jax, chex, optax, protocols, and orbax.
 
     Args:
         tmp_path: Temporary pytest directory.
     """
     import pytest
     import zero_chex
-    import zero_flax.nnx as nnx
     import zero_jax
     import zero_optax as optax
     from zero_jax import numpy as jnp
     from zero_jax.sharding import Mesh, NamedSharding
     from zero_jax.sharding import PartitionSpec as JaxPSpec
 
+    from tests._flax_doubles import (
+        Param,
+        StubBatchNorm,
+        StubLinear,
+        StubModule,
+        StubState,
+        split_stub_module,
+    )
+    from zero_orbax._checkpoint.transform_lib import _RestoredState, _RestoredVariable
     from zero_orbax.checkpoint import (
         ArrayRestoreArgs,
         BasePyTreeCheckpointHandler,
@@ -802,29 +883,28 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
         args,
     )
 
-    class SixRepoBlock(nnx.Module):
-        """Composite NNX model combining Linear, BatchNorm, MultiHeadAttention, and LoRA."""
+    class SixRepoBlock(StubModule):
+        """Composite protocol-conforming model combining Linear, BatchNorm, Attention, and LoRA blocks."""
 
-        def __init__(self, rngs: nnx.Rngs) -> None:
+        def __init__(self, seed: int) -> None:
             """Initialize the SixRepoBlock module.
 
             Args:
-                rngs: NNX random number generator streams.
+                seed: Deterministic integer seed for child layer initialization.
             """
             super().__init__()
-            self.linear = self.register_child("linear", nnx.Linear(4, 4, rngs=rngs))
-            self.bn = self.register_child("bn", nnx.BatchNorm(4, rngs=rngs))
-            self.mha = self.register_child(
-                "mha",
-                nnx.MultiHeadAttention(num_heads=2, in_features=4, rngs=rngs),
-            )
-            self.lora = self.register_child(
-                "lora",
-                nnx.LoRA(in_features=4, lora_rank=2, out_features=4, rngs=rngs),
-            )
+            self.linear: StubLinear = StubLinear(4, 4, seed=seed)
+            self.register_child("linear", self.linear)
+            self.bn: StubBatchNorm = StubBatchNorm(4, seed=seed + 1)
+            self.register_child("bn", self.bn)
+            self.mha: StubLinear = StubLinear(4, 4, seed=seed + 2)
+            self.register_child("mha", self.mha)
+            self.lora: StubLinear = StubLinear(4, 4, seed=seed + 3)
+            self.register_child("lora", self.lora)
+            self._children["static_tag"] = "non_module_metadata"
 
         def __call__(self, x: jnp.ndarray) -> PyTree:
-            """Run forward pass through Linear, BatchNorm, MultiHeadAttention, and LoRA.
+            """Run forward pass through Linear, BatchNorm, Attention projection, and LoRA projection.
 
             Args:
                 x: Input batch array of shape ``(B, 4)``.
@@ -833,17 +913,32 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
                 PyTree: Output tensor of shape ``(B, 4)``.
             """
             h = self.linear(x)
-            h = self.bn(h, use_running_average=False)
-            h3 = jnp.reshape(h, (1, h.shape[0], h.shape[1]))
-            attn = self.mha(h3)
-            return jnp.reshape(attn, h.shape) + self.lora(x)
+            h = self.bn(h)
+            return self.mha(h) + self.lora(x)
 
-    model = SixRepoBlock(nnx.Rngs(0))
+    def _raw_param_tree(mod: SixRepoBlock) -> dict[str, dict[str, PyTree]]:
+        """Extract raw JAX arrays from trainable child blocks for ``zero_optax`` optimization.
+
+        Args:
+            mod: Source ``SixRepoBlock`` module.
+
+        Returns:
+            dict[str, dict[str, PyTree]]: Nested dictionary of parameter arrays.
+        """
+        return {
+            "linear": {"kernel": mod.linear.kernel.value, "bias": mod.linear.bias.value},
+            "bn": {"scale": mod.bn.scale.value, "bias": mod.bn.bias.value},
+            "mha": {"kernel": mod.mha.kernel.value, "bias": mod.mha.bias.value},
+            "lora": {"kernel": mod.lora.kernel.value, "bias": mod.lora.bias.value},
+        }
+
+    model = SixRepoBlock(seed=0)
     tx = optax.masked(
         optax.adamw(learning_rate=1e-2),
         {"linear": True, "bn": False, "mha": True, "lora": True},
     )
-    optimizer = nnx.Optimizer(model, tx)
+    opt_params = _raw_param_tree(model)
+    opt_state = tx.init(opt_params)
 
     records: list[PyTree] = [[float(i), float(i + 1), float(i + 2), float(i + 3)] for i in range(6)]
     grain_iter = _StubGrainIterator(records)
@@ -854,28 +949,27 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
         batch_x = jnp.asarray([batch_row, batch_row], dtype=jnp.float32)
         assert isinstance(batch_x, jnp.ndarray)
         _ = model(batch_x)
-        _, model_state_for_grad = nnx.split(model)
         k_ones = jnp.ones((4, 4), dtype=jnp.float32)
         b_ones = jnp.ones((4,), dtype=jnp.float32)
         assert isinstance(k_ones, jnp.ndarray)
         assert isinstance(b_ones, jnp.ndarray)
-        grads = nnx.State(
-            {
-                "linear": nnx.State(
-                    {
-                        "kernel": nnx.Param(k_ones * 0.05),
-                        "bias": nnx.Param(b_ones * 0.05),
-                    }
-                ),
-                "bn": model_state_for_grad["bn"],
-                "mha": model_state_for_grad["mha"],
-                "lora": model_state_for_grad["lora"],
-            }
-        )
-        optimizer.update(grads)
+        grads: dict[str, dict[str, PyTree]] = {
+            "linear": {"kernel": k_ones * 0.05, "bias": b_ones * 0.05},
+            "bn": {"scale": b_ones * 0.01, "bias": b_ones * 0.01},
+            "mha": {"kernel": k_ones * 0.02, "bias": b_ones * 0.02},
+            "lora": {"kernel": k_ones * 0.03, "bias": b_ones * 0.03},
+        }
+        updates, opt_state = tx.update(grads, opt_state, opt_params)
+        applied = optax.apply_updates(opt_params, updates)
+        assert isinstance(applied, dict)
+        lin_applied = applied["linear"]
+        assert isinstance(lin_applied, dict)
+        model.linear.kernel.value = lin_applied["kernel"]
+        model.linear.bias.value = lin_applied["bias"]
+        opt_params = _raw_param_tree(model)
 
-    graphdef, saved_model_state = nnx.split(model)
-    saved_opt_state = optimizer.opt_state
+    graphdef, saved_model_state = split_stub_module(model)
+    saved_opt_state = opt_state
 
     mesh = Mesh(zero_jax.devices(), ("data",))
     named_sharding = NamedSharding(mesh, JaxPSpec("data"))
@@ -896,9 +990,9 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
 
     expected_next_batch = next(grain_iter)
 
-    fresh_model = SixRepoBlock(nnx.Rngs(99))
-    _, fresh_model_state = nnx.split(fresh_model)
-    fresh_opt = nnx.Optimizer(fresh_model, tx)
+    fresh_model = SixRepoBlock(seed=99)
+    _, fresh_model_state = split_stub_module(fresh_model)
+    fresh_opt_state = tx.init(_raw_param_tree(fresh_model))
     fresh_grain_iter = _StubGrainIterator(records)
 
     sharded_restore_args: PyTree = {
@@ -915,28 +1009,28 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
                 restore_args=sharded_restore_args,
                 strict=True,
             ),
-            "opt_state": args.PyTreeRestore(fresh_opt.opt_state, strict=True),
+            "opt_state": args.PyTreeRestore(fresh_opt_state, strict=True),
             "dataloader": fresh_grain_iter,
         },
     )
     assert isinstance(restored, dict)
     restored_state = restored["state"]
     restored_opt = restored["opt_state"]
-    assert isinstance(restored_state, nnx.State)
+    assert isinstance(restored_state, StubState)
     linear_state = restored_state["linear"]
-    assert isinstance(linear_state, nnx.State)
+    assert isinstance(linear_state, StubState)
     kernel_var = linear_state["kernel"]
-    assert isinstance(kernel_var, nnx.Param)
+    assert isinstance(kernel_var, Param)
     zero_chex.assert_trees_all_close(restored_state, saved_model_state)
     zero_chex.assert_trees_all_close(restored_opt, saved_opt_state)
     zero_chex.assert_tree_is_sharded(kernel_var.value)
     assert next(fresh_grain_iter) == expected_next_batch
 
-    # Direct nnx.Module checkpointing via StandardCheckpointer and PyTreeCheckpointer
+    # Direct FlaxModuleProtocol checkpointing via StandardCheckpointer and PyTreeCheckpointer
     mod_dir = tmp_path / "direct_module_ckpt"
     std_cp = StandardCheckpointer()
     std_cp.save(mod_dir, args.StandardSave(model, check_finite=True))
-    restored_mod_from_instance = std_cp.restore(mod_dir, item=SixRepoBlock(nnx.Rngs(42)))
+    restored_mod_from_instance = std_cp.restore(mod_dir, item=SixRepoBlock(seed=42))
     assert isinstance(restored_mod_from_instance, SixRepoBlock)
     test_x = jnp.ones((2, 4), dtype=jnp.float32)
     assert isinstance(test_x, jnp.ndarray)
@@ -946,24 +1040,26 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     restored_mod_from_gdef = pt_cp.restore(mod_dir, item=graphdef)
     assert isinstance(restored_mod_from_gdef, SixRepoBlock)
     zero_chex.assert_trees_all_close(restored_mod_from_gdef(test_x), model(test_x))
-    assert isinstance(pt_cp.restore(mod_dir), nnx.State)
+    assert isinstance(pt_cp.restore(mod_dir), _RestoredState)
 
     base_h = BasePyTreeCheckpointHandler()
-    assert isinstance(
-        base_h._unpack_pytree(saved_model_state, SixRepoBlock(nnx.Rngs(7))), SixRepoBlock
-    )
+    assert isinstance(base_h._unpack_pytree(saved_model_state, SixRepoBlock(seed=7)), SixRepoBlock)
     assert isinstance(base_h._unpack_pytree(saved_model_state, graphdef), SixRepoBlock)
-    assert isinstance(
-        base_h._unpack_pytree(
-            {"kernel": jnp.ones((4, 4)), "bias": jnp.zeros((4,))},
-            nnx.Linear(4, 4, rngs=nnx.Rngs(0)),
-        ),
-        nnx.Linear,
+    unpacked_with_extra = base_h._unpack_pytree(
+        {
+            "kernel": jnp.ones((4, 4)),
+            "bias": jnp.zeros((4,)),
+            "extra_raw": jnp.ones((2,)),
+            "extra_var": Param(jnp.zeros((2,))),
+        },
+        StubLinear(4, 4, seed=0),
     )
-    lin_gdef, _ = nnx.split(nnx.Linear(4, 4, rngs=nnx.Rngs(0)))
+    assert isinstance(unpacked_with_extra, StubLinear)
+    assert isinstance(unpacked_with_extra._variables["extra_raw"], _RestoredVariable)
+    lin_gdef, _ = split_stub_module(StubLinear(4, 4, seed=0))
     assert isinstance(
         base_h._unpack_pytree({"kernel": jnp.ones((4, 4)), "bias": jnp.zeros((4,))}, lin_gdef),
-        nnx.Linear,
+        StubLinear,
     )
     assert isinstance(
         base_h._unpack_pytree(
@@ -971,9 +1067,9 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
                 "__zero_flax_state__": True,
                 "entries": {"kernel": jnp.ones((4, 4)), "bias": jnp.zeros((4,))},
             },
-            nnx.Linear(4, 4, rngs=nnx.Rngs(0)),
+            StubLinear(4, 4, seed=0),
         ),
-        nnx.Linear,
+        StubLinear,
     )
     assert isinstance(
         base_h._unpack_pytree(
@@ -983,7 +1079,7 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
             },
             lin_gdef,
         ),
-        nnx.Linear,
+        StubLinear,
     )
 
     from ml_switcheroo_compiler import ops as compiler_ops
@@ -1138,7 +1234,7 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     assert (
         pt_handler.restore(
             tmp_path / "explicit_save_args_with_raw",
-            item=nnx.State({"a": nnx.Param(jnp.zeros((2,), dtype=jnp.float32))}),
+            item=StubState({"a": Param(jnp.zeros((2,), dtype=jnp.float32))}),
             strict=False,
         )
         is not None
@@ -1175,11 +1271,11 @@ def test_full_six_repo_ecosystem_roundtrip(tmp_path: pathlib.Path) -> None:
     valid_state_dir = tmp_path / "valid_state"
     pt_handler.save(
         valid_state_dir,
-        nnx.State({"a": nnx.Param(jnp.ones((2, 2), dtype=jnp.float32))}),
+        StubState({"a": Param(jnp.ones((2, 2), dtype=jnp.float32))}),
     )
     with pytest.raises(AssertionError):
         pt_handler.restore(
             valid_state_dir,
-            item=nnx.State({"a": nnx.Param(jnp.zeros((3, 3), dtype=jnp.float32))}),
+            item=StubState({"a": Param(jnp.zeros((3, 3), dtype=jnp.float32))}),
             strict=True,
         )

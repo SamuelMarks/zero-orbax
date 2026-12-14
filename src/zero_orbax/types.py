@@ -11,7 +11,7 @@ import dataclasses
 import datetime
 import os
 import pathlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Protocol, TypeAlias, TypedDict, TypeGuard, Union, runtime_checkable
 
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
@@ -52,6 +52,7 @@ class PathLikeProtocol(Protocol):
 
 
 ScalarLeaf: TypeAlias = Union[int, float, bool, str, bytes, complex, None]
+MetadataValue: TypeAlias = Union[int, float, bool, str, None]
 JsonScalar: TypeAlias = Union[int, float, bool, str, None]
 JsonValue: TypeAlias = Union[
     JsonScalar,
@@ -190,7 +191,58 @@ class FlaxVariableProtocol(Protocol):
 
 @runtime_checkable
 class FlaxStateProtocol(Protocol):
-    """Protocol matching ``zero_flax.nnx.State`` hierarchical mappings."""
+    """Protocol matching Flax NNX ``State`` hierarchical mappings."""
+
+    def __init__(self, mapping: Mapping[str, PyTree] | None = None) -> None:
+        """Initialize the state container from an optional key-value mapping.
+
+        Args:
+            mapping: Optional mapping of state keys to PyTree values. Defaults to None.
+        """
+        ...
+
+    def __getitem__(self, key: str) -> PyTree:
+        """Retrieve a state entry by string key.
+
+        Args:
+            key: State entry key.
+
+        Returns:
+            PyTree: Value stored under ``key``.
+        """
+        ...
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the state entry keys.
+
+        Returns:
+            Iterator[str]: Key iterator.
+        """
+        ...
+
+    def __len__(self) -> int:
+        """Return the number of top-level entries in the state.
+
+        Returns:
+            int: Top-level entry count.
+        """
+        ...
+
+    def keys(self) -> Iterable[str]:
+        """Return an iterable over the state entry keys.
+
+        Returns:
+            Iterable[str]: Top-level state keys.
+        """
+        ...
+
+    def values(self) -> Iterable[PyTree]:
+        """Return an iterable over the state entry values.
+
+        Returns:
+            Iterable[PyTree]: Top-level state values.
+        """
+        ...
 
     def flat_state(self) -> Mapping[str, PyTree]:
         """Flatten nested state dictionaries into a dot-separated path mapping.
@@ -219,7 +271,58 @@ class FlaxStateProtocol(Protocol):
 
 @runtime_checkable
 class FrozenDictProtocol(Protocol):
-    """Protocol matching ``zero_flax.core.FrozenDict`` immutable mappings."""
+    """Protocol matching Flax ``FrozenDict`` immutable mappings."""
+
+    def __init__(self, mapping: Mapping[str, PyTree] | None = None) -> None:
+        """Initialize the frozen mapping from an optional key-value mapping.
+
+        Args:
+            mapping: Optional mapping of keys to PyTree values. Defaults to None.
+        """
+        ...
+
+    def __getitem__(self, key: str) -> PyTree:
+        """Retrieve an entry from the frozen mapping by string key.
+
+        Args:
+            key: Mapping entry key.
+
+        Returns:
+            PyTree: Value stored under ``key``.
+        """
+        ...
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the keys of the frozen mapping.
+
+        Returns:
+            Iterator[str]: Key iterator.
+        """
+        ...
+
+    def __len__(self) -> int:
+        """Return the number of entries in the frozen mapping.
+
+        Returns:
+            int: Entry count.
+        """
+        ...
+
+    def keys(self) -> Iterable[str]:
+        """Return an iterable over the keys of the frozen mapping.
+
+        Returns:
+            Iterable[str]: Mapping keys.
+        """
+        ...
+
+    def values(self) -> Iterable[PyTree]:
+        """Return an iterable over the values of the frozen mapping.
+
+        Returns:
+            Iterable[PyTree]: Mapping values.
+        """
+        ...
 
     def unfreeze(self) -> Mapping[str, PyTree]:
         """Return a mutable dictionary copy of this frozen mapping.
@@ -334,17 +437,34 @@ class FlaxModuleProtocol(Protocol):
     _variables: dict[str, PyTree]
     _children: dict[str, PyTree]
 
+    def state(self) -> FlaxStateProtocol:
+        """Return the hierarchical state mapping of this module.
+
+        Returns:
+            FlaxStateProtocol: Extracted nested ``State`` container.
+        """
+        ...
+
 
 @runtime_checkable
 class FlaxGraphDefProtocol(Protocol):
     """Protocol matching ``zero_flax.nnx.GraphDef`` blueprint instances."""
 
-    def apply(self, state: PyTree, *other_states: PyTree) -> FlaxModuleProtocol:
+    @property
+    def _blueprint(self) -> FlaxModuleProtocol:
+        """Return the structural module blueprint captured by this graph definition.
+
+        Returns:
+            FlaxModuleProtocol: Captured module blueprint instance.
+        """
+        ...
+
+    def merge(self, state: PyTree, *more_states: PyTree) -> FlaxModuleProtocol:
         """Merge states into a reconstructed module copy.
 
         Args:
             state: Primary ``State`` mapping.
-            *other_states: Additional ``State`` mappings.
+            *more_states: Additional ``State`` mappings.
 
         Returns:
             FlaxModuleProtocol: Reconstructed module instance.
@@ -381,6 +501,7 @@ PyTree: TypeAlias = Union[
     Sequence["PyTree"],
     AttributeValue,
 ]
+VariableValue: TypeAlias = PyTree
 
 
 def array_to_nested_list(value: ArrayProtocol | JaxNdarray) -> PyTree:
@@ -836,6 +957,7 @@ __all__ = [
     "LogicalMesh",
     "MaskedNodeProtocol",
     "MemoryLimitOptions",
+    "MetadataValue",
     "MultiValueTransformFn",
     "MultiprocessingOptions",
     "NamedTupleProtocol",
@@ -860,6 +982,7 @@ __all__ = [
     "TypeHandlerProtocol",
     "TypeHandlerRegistryProtocol",
     "ValueTransformFn",
+    "VariableValue",
     "array_to_nested_list",
     "infer_array_shape",
     "is_array_protocol",

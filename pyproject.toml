@@ -144,8 +144,6 @@ disable_error_code = ["import-untyped"]
 module = [
     "zero_chex",
     "zero_chex.*",
-    "zero_flax",
-    "zero_flax.*",
     "zero_optax",
     "zero_optax.*",
     "zero_jax",

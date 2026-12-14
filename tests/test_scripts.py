@@ -43,7 +43,14 @@ def test_check_allowed_imports(tmp_path: pathlib.Path) -> None:
 
     forbidden_dev = tmp_path / "forbidden_dev.py"
     forbidden_dev.write_text(
-        NL.join(["import ml_switcheroo", "from zero_grain import DataLoader"]) + NL,
+        NL.join(
+            [
+                "import ml_switcheroo",
+                "from zero_flax import nnx",
+                "from zero_grain import DataLoader",
+            ]
+        )
+        + NL,
         encoding="utf-8",
     )
     assert check_allowed_imports.check_file(str(forbidden_dev)) is False
@@ -688,13 +695,13 @@ def test_requirements_and_ci_pins() -> None:
     expected_zero_wheels = (
         "zero-jax @ https://github.com/SamuelMarks/zero-jax/releases/download/v0.12.1/zero_jax-0.12.1-py3-none-any.whl",
         "zero-chex @ https://github.com/SamuelMarks/zero-chex/releases/download/v0.1.92/zero_chex-0.1.92-py3-none-any.whl",
-        "zero-flax @ https://github.com/SamuelMarks/zero-flax/releases/download/v0.12.12/zero_flax-0.12.12-py3-none-any.whl",
         "zero-optax @ https://github.com/SamuelMarks/zero-optax/releases/download/v0.2.9/zero_optax-0.2.9-py3-none-any.whl",
     )
     for wheel_req in expected_zero_wheels:
         assert wheel_req in req_txt
     assert "git+https://github.com/SamuelMarks/zero-" not in req_txt
     for unused_zero_pkg in (
+        "zero-flax",
         "zero-grain",
         "zero-keras",
         "zero-mlx",
@@ -724,7 +731,7 @@ def test_requirements_and_ci_pins() -> None:
     assert "startsWith(github.ref, 'refs/tags/v')" in ci_txt
     assert "softprops/action-gh-release" in ci_txt
     assert "*-py3-none-any.whl" in ci_txt
-    assert "pip uninstall -y zero-grain ml-switcheroo" in setup_dev_txt
+    assert "pip uninstall -y zero-grain zero-flax ml-switcheroo" in setup_dev_txt
     assert check_api_parity.main() == 0
     assert check_docstring_coverage.main(target_dirs=("src/zero_orbax",)) == 0
     assert check_no_any.main(argv=["src/zero_orbax/__init__.py"]) == 0

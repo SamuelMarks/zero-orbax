@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Mapping
 
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_ir import PartitionSpec
-from zero_flax.nnx.module import GraphDef as FlaxGraphDef
-from zero_flax.nnx.module import Module as FlaxModule
-from zero_flax.nnx.module import merge as _flax_merge
-from zero_flax.nnx.module import split as _flax_split
 from zero_jax import numpy as jnp
 
 from zero_orbax._algebra import (
@@ -46,6 +43,7 @@ from zero_orbax._checkpoint.transform_lib import (
     _pack_optax_node,
     _reconstruct_array_leaf,
     _resolve_compiler_dtype,
+    _RestoredVariable,
     _unpack_optax_node,
     apply_transformations,
 )
@@ -63,6 +61,8 @@ from zero_orbax.types import (
     CheckpointMetadataStoreProtocol,
     CheckpointStateDict,
     CompositeOptions,
+    FlaxGraphDefProtocol,
+    FlaxModuleProtocol,
     FlaxStateProtocol,
     FlaxVariableProtocol,
     FrozenDictProtocol,
@@ -83,6 +83,37 @@ from zero_orbax.types import (
     is_pytree_mapping,
 )
 from zero_orbax.types import infer_array_shape as _infer_array_shape
+
+
+def _apply_state_to_flax_module(
+    module: FlaxModuleProtocol,
+    state: FlaxStateProtocol,
+) -> None:
+    """Mutate a cloned ``FlaxModuleProtocol`` in-place with values from ``state``.
+
+    Args:
+        module: Cloned module instance whose ``_variables`` and ``_children`` are updated.
+        state: Unpacked ``FlaxStateProtocol`` mapping to apply.
+    """
+    for key, val in state.items():
+        child_mod = module._children.get(key)
+        if isinstance(child_mod, FlaxModuleProtocol) and isinstance(val, FlaxStateProtocol):
+            _apply_state_to_flax_module(child_mod, val)
+        else:
+            existing_var = module._variables.get(key)
+            new_raw_val = val.value if isinstance(val, FlaxVariableProtocol) else val
+            if isinstance(existing_var, FlaxVariableProtocol):
+                existing_var.value = _coerce_flax_variable_value(new_raw_val)
+            else:
+                module._variables[key] = (
+                    val.copy()
+                    if isinstance(val, FlaxVariableProtocol)
+                    else _instantiate_flax_variable(
+                        "Param",
+                        _coerce_flax_variable_value(new_raw_val),
+                        {},
+                    )
+                )
 
 
 class CheckpointHandler:
@@ -472,17 +503,20 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
         Returns:
             PyTree: Tagged PyTree ready for MessagePack serialization.
         """
-        if isinstance(node, FlaxModule):
-            _, module_state = _flax_split(node)
+        if isinstance(node, FlaxModuleProtocol):
+            module_state = node.state()
             return {
                 "__zero_flax_module__": True,
                 "module_type": type(node).__name__,
                 "state": self._pack_pytree(module_state),
             }
         if isinstance(node, FlaxVariableProtocol):
+            var_type_tag = (
+                node.var_type if isinstance(node, _RestoredVariable) else type(node).__name__
+            )
             return {
                 "__zero_flax_variable__": True,
-                "var_type": type(node).__name__,
+                "var_type": var_type_tag,
                 "value": self._pack_pytree(node.value),
                 "metadata": self._pack_pytree(dict(node.metadata)),
             }
@@ -522,29 +556,35 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
     def _merge_flax_template(
         self,
         entries: Mapping[str, PyTree],
-        template: FlaxModule | FlaxGraphDef[FlaxModule],
+        template: FlaxModuleProtocol | FlaxGraphDefProtocol,
     ) -> PyTree:
-        """Unpack state entries and merge into a ``FlaxModule`` or ``FlaxGraphDef`` template.
+        """Unpack state entries and merge into a ``FlaxModuleProtocol`` or ``FlaxGraphDefProtocol`` template.
 
         Args:
             entries: Raw or unpacked state entries dictionary.
-            template: Target ``FlaxModule`` or ``FlaxGraphDef`` blueprint.
+            template: Target ``FlaxModuleProtocol`` or ``FlaxGraphDefProtocol`` blueprint.
 
         Returns:
-            PyTree: Reconstructed ``FlaxModule`` instance.
+            PyTree: Reconstructed ``FlaxModuleProtocol`` instance.
         """
-        if isinstance(template, FlaxModule):
-            gdef, tmpl_state = _flax_split(template)
-            tmpl_map = dict(tmpl_state.items())
-            ordered = [*tmpl_map.keys(), *(k for k in entries if k not in tmpl_map)]
-            unpacked = {
-                str(k): self._unpack_pytree(entries[k], tmpl_map.get(str(k)))
-                for k in ordered
-                if k in entries
-            }
-            return _flax_merge(gdef, _build_flax_state(unpacked, tmpl_state))
-        unpacked_gdef = {str(k): self._unpack_pytree(v, None) for k, v in entries.items()}
-        return _flax_merge(template, _build_flax_state(unpacked_gdef, None))
+        tmpl_state = (
+            template.state()
+            if isinstance(template, FlaxModuleProtocol)
+            else template._blueprint.state()
+        )
+        tmpl_map = dict(tmpl_state.items())
+        ordered = [*tmpl_map.keys(), *(k for k in entries if k not in tmpl_map)]
+        unpacked = {
+            str(k): self._unpack_pytree(entries[k], tmpl_map.get(str(k)))
+            for k in ordered
+            if k in entries
+        }
+        restored_state = _build_flax_state(unpacked, tmpl_state)
+        if isinstance(template, FlaxModuleProtocol):
+            cloned_module = copy.deepcopy(template)
+            _apply_state_to_flax_module(cloned_module, restored_state)
+            return cloned_module
+        return template.merge(restored_state)
 
     def _unpack_pytree(self, node: PyTree, template: PyTree = None) -> PyTree:
         """Unpack tagged PyTree dictionaries back into rich ecosystem containers and arrays.
@@ -557,7 +597,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
             PyTree: Reconstructed ecosystem PyTree.
         """
         if isinstance(node, FlaxStateProtocol):
-            if isinstance(template, (FlaxModule, FlaxGraphDef)):
+            if isinstance(template, (FlaxModuleProtocol, FlaxGraphDefProtocol)):
                 return self._merge_flax_template(dict(node.items()), template)
             tmpl_map = (
                 dict(template.items())
@@ -587,7 +627,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
             if node.get("__zero_flax_state__") is True or node.get("__ztype__") == "flax_state":
                 raw_entries = node.get("entries")
                 entries_map = raw_entries if is_pytree_dict(raw_entries) else {}
-                if isinstance(template, (FlaxModule, FlaxGraphDef)):
+                if isinstance(template, (FlaxModuleProtocol, FlaxGraphDefProtocol)):
                     return self._merge_flax_template(entries_map, template)
                 tmpl_map = (
                     dict(template.items())
@@ -618,7 +658,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
                     for k in ordered_keys
                     if k in entries_map
                 }
-                return _build_frozen_dict(unpacked_entries)
+                return _build_frozen_dict(unpacked_entries, template)
             if (
                 node.get("__optax_masked_node__") is True
                 or isinstance(node.get("__optax_state_cls__"), str)
@@ -642,7 +682,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
                     array_kind,
                     template,
                 )
-            if isinstance(template, (FlaxModule, FlaxGraphDef)):
+            if isinstance(template, (FlaxModuleProtocol, FlaxGraphDefProtocol)):
                 return self._merge_flax_template(node, template)
             if isinstance(template, FlaxStateProtocol):
                 tmpl_map = dict(template.items())
@@ -655,7 +695,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
                 unpacked_fd = {
                     str(k): self._unpack_pytree(v, tmpl_map.get(str(k))) for k, v in node.items()
                 }
-                return _build_frozen_dict(unpacked_fd)
+                return _build_frozen_dict(unpacked_fd, template)
             if isinstance(template, NamedTupleProtocol):
                 tmpl_map = dict(template._asdict())
                 vals = [self._unpack_pytree(node.get(f), tmpl_map.get(f)) for f in template._fields]
@@ -953,7 +993,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             import zero_chex as _chex
 
             check_target: PyTree = (
-                _flax_split(payload)[1] if isinstance(payload, FlaxModule) else payload
+                payload.state() if isinstance(payload, FlaxModuleProtocol) else payload
             )
             _chex.assert_trees_all_finite(check_target)
         if active_save_args is not None:
@@ -1084,7 +1124,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             and active_restore_args is None
             and target_item is not None
             and restored is not None
-            and not isinstance(target_item, (FlaxModule, FlaxGraphDef))
+            and not isinstance(target_item, (FlaxModuleProtocol, FlaxGraphDefProtocol))
         ):
             import zero_chex as _chex
 

@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 _is_ready_venv() {
   local venv_dir="$1"
   [ -x "$venv_dir/bin/python3" ] || return 1
-  if [ -f "$venv_dir/.ready_v01212" ]; then
+  if [ -f "$venv_dir/.ready_v01213" ]; then
     [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
     return 0
   fi
@@ -17,10 +17,10 @@ _is_ready_venv() {
 import sys
 if sys.version_info < (3, 10):
     raise SystemExit(1)
-import absl, interrogate, ml_ecosystem_snapshots, ml_switcheroo_compiler, ml_switcheroo_ir, mypy, pydantic, pytest, zero_chex, zero_flax, zero_jax, zero_optax
+import absl, interrogate, ml_ecosystem_snapshots, ml_switcheroo_compiler, ml_switcheroo_ir, mypy, pydantic, pytest, zero_chex, zero_jax, zero_optax
 ' >/dev/null 2>&1 || return 1
   [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
-  touch "$venv_dir/.ready_v01212" 2>/dev/null || true
+  touch "$venv_dir/.ready_v01213" 2>/dev/null || true
   return 0
 }
 
@@ -120,7 +120,7 @@ if [ "${1:-}" = "--exec" ]; then
 fi
 
 echo "Setting up local editable environment..."
-pip uninstall -y zero-grain ml-switcheroo >/dev/null 2>&1 || true
+pip uninstall -y zero-grain zero-flax ml-switcheroo >/dev/null 2>&1 || true
 pip install hatchling hatch-requirements-txt editables typing-extensions
 pip install https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.9/ml_switcheroo_ir-0.0.9-py3-none-any.whl || pip install -e ../ml-switcheroo-ir
 pip install https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl || pip install --no-deps -e ../ml-switcheroo-compiler
