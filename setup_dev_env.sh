@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 _is_ready_venv() {
   local venv_dir="$1"
   [ -x "$venv_dir/bin/python3" ] || return 1
-  if [ -f "$venv_dir/.ready_v064" ]; then
+  if [ -f "$venv_dir/.ready_v01212" ]; then
     [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
     return 0
   fi
@@ -17,10 +17,10 @@ _is_ready_venv() {
 import sys
 if sys.version_info < (3, 10):
     raise SystemExit(1)
-import absl, interrogate, ml_ecosystem_snapshots, ml_switcheroo_compiler, ml_switcheroo_ir, mypy, pydantic, pytest
+import absl, interrogate, ml_ecosystem_snapshots, ml_switcheroo_compiler, ml_switcheroo_ir, mypy, pydantic, pytest, zero_chex, zero_flax, zero_jax, zero_optax
 ' >/dev/null 2>&1 || return 1
   [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
-  touch "$venv_dir/.ready_v064" 2>/dev/null || true
+  touch "$venv_dir/.ready_v01212" 2>/dev/null || true
   return 0
 }
 
@@ -56,6 +56,8 @@ _bootstrap_cache_venv() {
       "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl"
     "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet --no-deps \
       "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet --no-deps \
+      -r "$REPO_ROOT/requirements.txt"
   else
     local py_bin=""
     for cand in python3.12 python3.11 python3.10 /opt/homebrew/bin/python3 python3; do
@@ -83,6 +85,8 @@ _bootstrap_cache_venv() {
       "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.4/ml_switcheroo_compiler-0.0.4-py3-none-any.whl"
     "$cache_venv/bin/pip" install --quiet --no-deps \
       "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+    "$cache_venv/bin/pip" install --quiet --no-deps \
+      -r "$REPO_ROOT/requirements.txt"
   fi
 }
 
@@ -111,7 +115,7 @@ if [ "${1:-}" = "--exec" ]; then
   fi
 
   export PATH="$ACTIVE_VENV/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
-  export PYTHONPATH="$REPO_ROOT:$REPO_ROOT/src:$REPO_ROOT/../zero-jax/src:$REPO_ROOT/../zero-chex/src:$REPO_ROOT/../zero-flax/src:$REPO_ROOT/../zero-optax/src${PYTHONPATH:+:$PYTHONPATH}"
+  export PYTHONPATH="$REPO_ROOT:$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
   exec "$@"
 fi
 
@@ -125,9 +129,6 @@ if [ -d "../griffe/packages/griffelib" ]; then
   pip install --no-deps -e ../griffe/packages/griffelib -e ../griffe/packages/griffecli -e ../griffe
 fi
 pip install --no-deps https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl || pip install --no-deps -e ../ml-ecosystem-snapshots
-pip install --no-deps -e ../zero-jax
-pip install --no-deps -e ../zero-chex
-pip install --no-deps -e ../zero-flax
-pip install --no-deps -e ../zero-optax
+pip install --no-deps -r requirements.txt
 pip install --no-deps -e .
 echo "Done!"

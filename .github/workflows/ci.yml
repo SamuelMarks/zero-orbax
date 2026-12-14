@@ -19,37 +19,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: zero-orbax
     steps:
     - uses: actions/checkout@v7
-      with:
-        path: zero-orbax
-
-    - name: Checkout zero-jax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-jax
-        path: zero-jax
-
-    - name: Checkout zero-chex
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-chex
-        path: zero-chex
-
-    - name: Checkout zero-flax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-flax
-        path: zero-flax
-
-    - name: Checkout zero-optax
-      uses: actions/checkout@v7
-      with:
-        repository: SamuelMarks/zero-optax
-        path: zero-optax
 
     - name: Set up Python
       uses: actions/setup-python@v7
@@ -67,10 +38,7 @@ jobs:
           "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest"
         grep '^ml-ecosystem-snapshots' requirements-dev.txt > /tmp/requirements-snapshots.txt
         pip install --no-deps -r /tmp/requirements-snapshots.txt
-        pip install --no-deps -e ../zero-jax
-        pip install --no-deps -e ../zero-chex
-        pip install --no-deps -e ../zero-flax
-        pip install --no-deps -e ../zero-optax
+        pip install --no-deps -r requirements.txt
         pip install --no-deps -e .
 
     - name: Check Code Formatting and Linting (Ruff)

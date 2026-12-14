@@ -685,10 +685,27 @@ def test_requirements_and_ci_pins() -> None:
             in req_extra
         )
     assert "hatch-requirements-txt" in req_dev_txt
-    for sibling_pkg in ("zero-jax", "zero-chex", "zero-flax", "zero-optax"):
-        assert f"{sibling_pkg} @ git+https://github.com/SamuelMarks/{sibling_pkg}.git@master" in (
-            req_txt
-        )
+    expected_zero_wheels = (
+        "zero-jax @ https://github.com/SamuelMarks/zero-jax/releases/download/v0.12.1/zero_jax-0.12.1-py3-none-any.whl",
+        "zero-chex @ https://github.com/SamuelMarks/zero-chex/releases/download/v0.1.92/zero_chex-0.1.92-py3-none-any.whl",
+        "zero-flax @ https://github.com/SamuelMarks/zero-flax/releases/download/v0.12.12/zero_flax-0.12.12-py3-none-any.whl",
+        "zero-optax @ https://github.com/SamuelMarks/zero-optax/releases/download/v0.2.9/zero_optax-0.2.9-py3-none-any.whl",
+    )
+    for wheel_req in expected_zero_wheels:
+        assert wheel_req in req_txt
+    assert "git+https://github.com/SamuelMarks/zero-" not in req_txt
+    for unused_zero_pkg in (
+        "zero-grain",
+        "zero-keras",
+        "zero-mlx",
+        "zero-orbax",
+        "zero-pax",
+        "zero-pytorch",
+        "zero-tensorflow",
+    ):
+        assert unused_zero_pkg not in req_txt
+        assert unused_zero_pkg not in req_dev_txt
+        assert unused_zero_pkg not in req_test_txt
 
     workflow_files = sorted(p.name for p in (root_dir / ".github" / "workflows").glob("*.y*ml"))
     assert workflow_files == ["ci.yml"]

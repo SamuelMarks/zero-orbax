@@ -44,10 +44,6 @@ exclude_lines = [
 pythonpath = [
     ".",
     "src",
-    "../zero-chex/src",
-    "../zero-flax/src",
-    "../zero-optax/src",
-    "../zero-jax/src",
 ]
 addopts = "--cov=src/zero_orbax --cov=scripts --cov-branch --cov-report=term-missing --cov-fail-under=100"
 
@@ -98,10 +94,6 @@ exclude = ["setup.py", "docs", "build", "dist", ".venv", ".git"]
 python_version = "3.10"
 mypy_path = [
     "src",
-    "../zero-chex/src",
-    "../zero-flax/src",
-    "../zero-optax/src",
-    "../zero-jax/src",
 ]
 files = ["src", "tests", "scripts"]
 plugins = ["pydantic.mypy"]
@@ -167,4 +159,5 @@ module = [
     "ml_switcheroo_compiler.core.errors",
 ]
 follow_imports = "silent"
+follow_untyped_imports = true
 disallow_any_explicit = false

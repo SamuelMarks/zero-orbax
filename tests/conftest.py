@@ -9,17 +9,10 @@ from collections.abc import Iterator
 import pytest
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_SIBLING_PATHS = (
-    os.path.join(_REPO_ROOT, "src"),
-    os.path.join(_REPO_ROOT, "..", "zero-jax", "src"),
-    os.path.join(_REPO_ROOT, "..", "zero-chex", "src"),
-    os.path.join(_REPO_ROOT, "..", "zero-flax", "src"),
-    os.path.join(_REPO_ROOT, "..", "zero-optax", "src"),
-)
+_SRC_PATH = os.path.join(_REPO_ROOT, "src")
 
-for _path in reversed(_SIBLING_PATHS):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+if _SRC_PATH not in sys.path:
+    sys.path.insert(0, _SRC_PATH)
 
 from zero_orbax.core import BarrierSync, VirtualFileSystem  # noqa: E402
 
