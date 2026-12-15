@@ -137,7 +137,7 @@ To provide clear error messages and allow for framework-specific syntactic rewri
 
 ## `zero-orbax` Haskell-Inspired Algebraic Spine (`_algebra/`)
 
-`zero-orbax` aligns with `ml-switcheroo-ir` `v0.0.9`, `ml-switcheroo-compiler` `v0.0.4`, and `ml-ecosystem-snapshots` `v0.0.9` (`orbax_checkpoint_v0.12.12.json` + `CANONICAL_ORBAX_OPS`), keeping its public `orbax.checkpoint` and `orbax.export` surfaces 100% identical to upstream while delegating internal invariants to `zero_orbax._algebra`:
+`zero-orbax` aligns with `ml-switcheroo-ir` `v0.0.10`, `ml-switcheroo-compiler` `v0.0.5`, and `ml-ecosystem-snapshots` `v0.0.9` (`orbax_checkpoint_v0.12.12.json` + `CANONICAL_ORBAX_OPS`), keeping its public `orbax.checkpoint` and `orbax.export` surfaces 100% identical to upstream while delegating internal invariants to `zero_orbax._algebra`:
 
 - **Closed Domain Error Sum Type (`_algebra/errors.py`)**: 13 frozen, slotted, non-`Exception` fault variants (`ZeroOrbaxDomainError`), exhaustive catamorphism (`fold_zero_orbax_error`), `Eq`/`Pretty` witnesses, and pure boundary exception projection (`to_orbax_exception`, `raise_orbax_boundary`, `raise_orbax_validation_boundary`).
 - **Validated `NewType` Smart Constructors (`_algebra/identifiers.py`)**: `CheckpointStep`, `PositiveIntervalSteps`, `NonNegativeRetentionCount`, `HostRank`, `HostCount`, `NonNegativeTimeout`, `NormalizedStorageKey`, `ValidatedArrayShape`, and `ServingSignatureKey`.

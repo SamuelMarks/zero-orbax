@@ -108,6 +108,7 @@ jobs:
       with:
         tag_name: ${{ github.ref_name }}
         files: dist/*-py3-none-any.whl
+        draft: false
         generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
