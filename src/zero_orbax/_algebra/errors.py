@@ -10,7 +10,7 @@ from ml_switcheroo_compiler.core.errors import (
     CompilerDomainError,
     format_compiler_domain_error,
 )
-from ml_switcheroo_ir import (
+from ml_switcheroo_types import (
     Eq,
     Err,
     Invalid,
@@ -405,6 +405,8 @@ def raise_orbax_validation_boundary(
     return val.value
 
 
+ZeroOrbaxError: TypeAlias = ZeroOrbaxDomainError
+
 ZERO_ORBAX_ERROR_EQ: Eq[ZeroOrbaxDomainError] = Eq(eq=lambda lhs, rhs: lhs == rhs)
 ZERO_ORBAX_ERROR_PRETTY: Pretty[ZeroOrbaxDomainError] = Pretty(render=format_zero_orbax_error)
 
@@ -425,6 +427,7 @@ __all__ = [
     "ZERO_ORBAX_ERROR_EQ",
     "ZERO_ORBAX_ERROR_PRETTY",
     "ZeroOrbaxDomainError",
+    "ZeroOrbaxError",
     "fold_zero_orbax_error",
     "format_zero_orbax_error",
     "raise_orbax_boundary",

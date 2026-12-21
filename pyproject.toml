@@ -148,6 +148,8 @@ module = [
     "zero_optax.*",
     "zero_jax",
     "zero_jax.*",
+    "ml_switcheroo_types",
+    "ml_switcheroo_types.*",
     "ml_switcheroo_ir",
     "ml_switcheroo_ir.*",
     "ml_switcheroo_compiler.contracts",

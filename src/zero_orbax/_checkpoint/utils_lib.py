@@ -6,7 +6,7 @@ import pathlib
 import time
 from collections.abc import Callable, Iterator
 
-from ml_switcheroo_ir import PartitionSpec
+from ml_switcheroo_types import PartitionSpec
 
 from zero_orbax._checkpoint.step_lib import step_lib
 from zero_orbax._checkpoint.type_handlers_lib import ArrayRestoreArgs, RestoreArgs

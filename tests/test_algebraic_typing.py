@@ -12,30 +12,38 @@ from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.errors import InvariantViolationFault
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
 from ml_switcheroo_ir import (
-    Err,
     FrozenLogicalGraph,
-    GraphCycleDiagnosticError,
-    Invalid,
     LogicalEdge,
     LogicalGraph,
-    LogicalMesh,
     LogicalNode,
+)
+from ml_switcheroo_types import (
+    Err,
+    GraphCycleDiagnosticError,
+    Invalid,
+    LogicalMesh,
     NodeId,
     NonEmpty,
     Ok,
     Ordering,
     PartitionSpec,
     Valid,
+    tree_flatten,
+    tree_structure,
+    tree_unflatten_result,
 )
 from zero_jax import numpy as jnp
 
 import zero_orbax.checkpoint as zcp
 import zero_orbax.export as zexp
+import zero_orbax.types as ztypes
 from zero_orbax._algebra import (
     BOOL_ALL_MONOID,
     BOOL_ANY_MONOID,
     COMPILER_TENSOR_VALUE_EQ,
+    DEVICE_STR_CODEC,
     DIAGNOSTIC_TUPLE_MONOID,
+    DTYPE_STR_CODEC,
     EXPORT_ARTIFACT_BYTES_CODEC,
     FROZEN_LOGICAL_GRAPH_EQ,
     FROZEN_LOGICAL_GRAPH_HASH,
@@ -57,6 +65,13 @@ from zero_orbax._algebra import (
     SERIALIZED_ARRAY_HASH,
     SERIALIZED_ARRAY_PRETTY,
     SERIALIZED_ARRAY_TENSOR_ISO,
+    SHAPE_TUPLE_EQ,
+    SHAPE_TUPLE_ORD,
+    SHARDING_LATTICE,
+    TREE_DEF_EQ,
+    TREE_DEF_HASH,
+    TREE_DEF_PRETTY,
+    UTF8_BYTES_STR_CODEC,
     ZERO_ORBAX_DEVICE_CODEC,
     ZERO_ORBAX_DTYPE_CODEC,
     ZERO_ORBAX_ERROR_EQ,
@@ -66,6 +81,9 @@ from zero_orbax._algebra import (
     BarrierTimeoutDomainFault,
     BatchZeroOrbaxFault,
     CompilerUpstreamDomainFault,
+    Device,
+    DeviceType,
+    DType,
     ExportedArtifactRecord,
     ExportSignatureDomainFault,
     HandlerRegistryDomainFault,
@@ -75,16 +93,22 @@ from zero_orbax._algebra import (
     OrbaxDevice,
     PackedWireValue,
     PureCheckpointedModule,
+    PyTreeNodeTypeclass,
     ReconstructedGraphNode,
     SerializedArray,
+    Sha256Hex,
     ShapeDTypeRestoreDomainFault,
+    ShardingLatticeElem,
     ShardingTopologyDomainFault,
     StepDirectoryDomainFault,
     StoragePathDomainFault,
+    TensorSpec,
+    TreeDef,
     TreeMergeDomainFault,
     ZeroOrbaxDomainError,
     build_default_orbax_dialect_samples,
     compile_verified_orbax_graph,
+    compute_sha256_hex,
     decode_pytree_wire_result,
     encode_pytree_wire_result,
     fold_zero_orbax_error,
@@ -101,6 +125,7 @@ from zero_orbax._algebra import (
     pack_msgpack_bytes,
     pack_pytree_bytes_result,
     parse_serving_signature_key,
+    parse_sha256_hex,
     parse_storage_key,
     prove_orbax_graph_acyclic,
     pytree_to_frozen_tensor_archive,
@@ -565,7 +590,8 @@ def test_frontend_dialect_contract_laws_isos_and_rng_discipline() -> None:
 
     assert ZERO_ORBAX_DEVICE_CODEC.encode(OrbaxDevice("gpu", 1)) == CompilerDevice("gpu", 1)
     assert ZERO_ORBAX_DEVICE_CODEC.decode(CompilerDevice("TPU", 0)) == Ok(OrbaxDevice("tpu", 0))
-    assert isinstance(ZERO_ORBAX_DEVICE_CODEC.decode(CompilerDevice("cpu", -1)), Err)
+    neg_dev = CompilerDevice.model_construct(device_type=DeviceType.CPU, index=-1)
+    assert isinstance(ZERO_ORBAX_DEVICE_CODEC.decode(neg_dev), Err)
     assert isinstance(ZERO_ORBAX_DEVICE_CODEC.decode(CompilerDevice("quantum", 0)), Err)
 
     # RNGDisciplineWitness negative paths
@@ -722,3 +748,57 @@ def test_typeclass_witnesses_monoids_and_proven_graph_pipeline() -> None:
         edges=[LogicalEdge("x", "r")],
     )
     assert isinstance(compile_verified_orbax_graph(sharding_bad_graph), Err)
+
+
+def test_tier0_ml_switcheroo_types_roundtrips_and_v01213_compression() -> None:
+    """Verify Tier-0 Sha256Hex, UTF8/DType/Device codecs, TreeDef, ShardingLatticeElem, and v0.12.13 ZstdCompression."""
+    digest: Sha256Hex = compute_sha256_hex(b"zero-orbax-v0.12.13")
+    assert len(str(digest)) == 64
+    assert parse_sha256_hex(str(digest)) == Ok(digest)
+    assert isinstance(parse_sha256_hex("invalid-sha256"), Err)
+
+    utf8_wire = UTF8_BYTES_STR_CODEC.encode("orbax-v0.12.13")
+    assert UTF8_BYTES_STR_CODEC.decode(utf8_wire) == Ok("orbax-v0.12.13")
+    assert isinstance(UTF8_BYTES_STR_CODEC.decode(b"\xff\xfe"), Err)
+
+    assert DTYPE_STR_CODEC.decode(DTYPE_STR_CODEC.encode(DType.float32)) == Ok(DType.float32)
+    dev_t0 = Device(device_type=DeviceType.GPU, index=2)
+    assert DEVICE_STR_CODEC.decode(DEVICE_STR_CODEC.encode(dev_t0)) == Ok(dev_t0)
+    spec_t0 = TensorSpec(shape=(2, 4), dtype=DType.bfloat16)
+    assert spec_t0.shape == (2, 4)
+    assert spec_t0.dtype == DType.bfloat16
+
+    assert SHAPE_TUPLE_EQ.eq((2, 4), (2, 4)) is True
+    assert SHAPE_TUPLE_EQ.eq((2, 4), (2, 8)) is False
+    assert SHAPE_TUPLE_ORD.compare((2, 4), (2, 8)) == Ordering.LT
+
+    sample_pytree: dict[str, list[int] | tuple[int, ...]] = {"encoder": [10, 20], "meta": (30,)}
+    leaves, tdef = tree_flatten(sample_pytree)
+    assert isinstance(tdef, TreeDef)
+    assert list(leaves) == [10, 20, 30]
+    other_pytree: dict[str, list[int] | tuple[int, ...]] = {"encoder": [1, 2], "meta": (3,)}
+    other_tdef = tree_structure(other_pytree)
+    assert TREE_DEF_EQ.eq(tdef, other_tdef) is True
+    assert TREE_DEF_HASH.hash_value(tdef) == TREE_DEF_HASH.hash_value(other_tdef)
+    assert len(TREE_DEF_PRETTY.render(tdef)) > 0
+    assert tree_unflatten_result(tdef, leaves) == Ok(sample_pytree)
+    assert PyTreeNodeTypeclass is ztypes.PyTreeNodeTypeclass
+
+    bot = SHARDING_LATTICE.bottom()
+    top = SHARDING_LATTICE.top()
+    rep = ShardingLatticeElem.bottom()
+    sharded = ShardingLatticeElem.from_axes(("data", None))
+    assert SHARDING_LATTICE.join(bot, sharded) == sharded
+    assert SHARDING_LATTICE.meet(top, sharded) == sharded
+    assert SHARDING_LATTICE.join(rep, sharded) == SHARDING_LATTICE.join(sharded, rep)
+    assert SHARDING_LATTICE.meet(rep, sharded) == SHARDING_LATTICE.meet(sharded, rep)
+
+    zstd = zcp.serialization.ZstdCompression(level=3)
+    assert zstd.level == 3
+    assert zstd.codec_name == "zstd"
+    assert isinstance(zstd, ztypes.CompressionSpecProtocol)
+    assert zcp.type_handlers.ZstdCompression is ztypes.ZstdCompression
+    base_handler = zcp.BasePyTreeCheckpointHandler(compression_spec=zstd)
+    assert base_handler.compression_spec == zstd
+    pytree_handler = zcp.PyTreeCheckpointHandler(compression_spec=zstd)
+    assert pytree_handler.compression_spec == zstd

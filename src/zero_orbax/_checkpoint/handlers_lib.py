@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping
 
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
-from ml_switcheroo_ir import PartitionSpec
+from ml_switcheroo_types import PartitionSpec
 from zero_jax import numpy as jnp
 
 from zero_orbax._algebra import (
@@ -61,6 +61,7 @@ from zero_orbax.types import (
     CheckpointMetadataStoreProtocol,
     CheckpointStateDict,
     CompositeOptions,
+    CompressionSpec,
     FlaxGraphDefProtocol,
     FlaxModuleProtocol,
     FlaxStateProtocol,
@@ -445,7 +446,8 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
         memory_limit_options: MemoryLimitOptions | None = None,
         use_ocdbt: bool = True,
         use_zarr3: bool = False,
-        use_compression: bool = True,
+        use_compression: bool | None = True,
+        compression_spec: CompressionSpec | None = None,
         multiprocessing_options: MultiprocessingOptions | None = None,
         type_handler_registry: TypeHandlerRegistryProtocol | None = None,
         enable_post_merge_validation: bool = True,
@@ -466,6 +468,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
             use_ocdbt: Whether to use OCDBT storage driver. Defaults to True.
             use_zarr3: Whether to use Zarr v3 format. Defaults to False.
             use_compression: Whether to compress stored chunks. Defaults to True.
+            compression_spec: Optional ``CompressionSpec`` (e.g. ``ZstdCompression``) configuring chunk compression. Defaults to None.
             multiprocessing_options: Optional ``MultiprocessingOptions``. Defaults to None.
             type_handler_registry: Optional leaf ``TypeHandlerRegistryProtocol``. Defaults to None.
             enable_post_merge_validation: Whether to validate shards after OCDBT merge. Defaults to True.
@@ -484,6 +487,7 @@ class BasePyTreeCheckpointHandler(AsyncCheckpointHandler):
         self.use_ocdbt = use_ocdbt
         self.use_zarr3 = use_zarr3
         self.use_compression = use_compression
+        self.compression_spec = compression_spec
         self.multiprocessing_options = multiprocessing_options
         self.type_handler_registry = type_handler_registry
         self.enable_post_merge_validation = enable_post_merge_validation
@@ -840,7 +844,8 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
         *,
         save_device_host_concurrent_gb: int | None = None,
         memory_limit_options: MemoryLimitOptions | None = None,
-        use_compression: bool = True,
+        use_compression: bool | None = True,
+        compression_spec: CompressionSpec | None = None,
         multiprocessing_options: MultiprocessingOptions | None = None,
         pytree_metadata_options: PyTreeMetadataOptions | None = None,
         array_metadata_validator: ArrayMetadataValidatorProtocol | None = None,
@@ -862,6 +867,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             save_device_host_concurrent_gb: Max concurrent device-to-host GB. Defaults to None.
             memory_limit_options: Optional ``MemoryLimitOptions``. Defaults to None.
             use_compression: Whether to enable chunk compression. Defaults to True.
+            compression_spec: Optional ``CompressionSpec`` configuring chunk compression. Defaults to None.
             multiprocessing_options: Optional ``MultiprocessingOptions``. Defaults to None.
             pytree_metadata_options: Optional ``PyTreeMetadataOptions``. Defaults to None.
             array_metadata_validator: Optional ``ArrayMetadataValidatorProtocol``. Defaults to None.
@@ -875,6 +881,7 @@ class PyTreeCheckpointHandler(BasePyTreeCheckpointHandler):
             use_ocdbt=use_ocdbt,
             use_zarr3=use_zarr3,
             use_compression=use_compression,
+            compression_spec=compression_spec,
             multiprocessing_options=resolved_mp,
             type_handler_registry=type_handler_registry,
             pytree_metadata_options=pytree_metadata_options,

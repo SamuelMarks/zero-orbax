@@ -5,13 +5,18 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Sequence
 
-from ml_switcheroo_ir import DType, LogicalMesh, PartitionSpec
+from ml_switcheroo_types import DType, LogicalMesh, PartitionSpec
 from zero_jax.sharding import Mesh as JaxMesh
 from zero_jax.sharding import NamedSharding as JaxNamedSharding
 from zero_jax.sharding import PartitionSpec as JaxPartitionSpec
 from zero_jax.sharding import Sharding as JaxSharding
 
-from zero_orbax.types import TypeHandlerProtocol, TypeHandlerRegistryProtocol
+from zero_orbax.types import (
+    CompressionSpec,
+    TypeHandlerProtocol,
+    TypeHandlerRegistryProtocol,
+    ZstdCompression,
+)
 
 
 @dataclasses.dataclass
@@ -165,6 +170,8 @@ class type_handlers:
     SingleReplicaArrayRestoreArgs = SingleReplicaArrayRestoreArgs
     TypeHandler = TypeHandlerProtocol
     TypeHandlerRegistry = TypeHandlerRegistryProtocol
+    CompressionSpec = CompressionSpec
+    ZstdCompression = ZstdCompression
 
 
 __all__ = [

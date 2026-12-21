@@ -19,11 +19,11 @@ from typing import TypeAlias
 
 import zero_jax
 from ml_switcheroo_compiler import ops as compiler_ops
-from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.dtype import parse_dtype_result
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
-from ml_switcheroo_ir import Err, FrozenLogicalGraph, LogicalMesh, PartitionSpec
+from ml_switcheroo_ir import FrozenLogicalGraph
+from ml_switcheroo_types import DType as CompilerDType
+from ml_switcheroo_types import Err, LogicalMesh, PartitionSpec, parse_dtype_result
 from zero_jax import numpy as jnp
 from zero_jax.sharding import Mesh as JaxMesh
 from zero_jax.sharding import NamedSharding as JaxNamedSharding

@@ -10,7 +10,7 @@ from ml_switcheroo_compiler import ops as compiler_ops
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
-from ml_switcheroo_ir import DType
+from ml_switcheroo_types import DType
 from zero_jax import numpy as jnp
 from zero_jax.numpy.lax_numpy import _to_tensor as _jax_to_tensor
 

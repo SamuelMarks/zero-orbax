@@ -5,6 +5,21 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping
 
+from ml_switcheroo_types import (
+    SHARDING_LATTICE,
+    TREE_DEF_EQ,
+    TREE_DEF_HASH,
+    TREE_DEF_PRETTY,
+    Device,
+    DeviceType,
+    DType,
+    LogicalMesh,
+    PartitionSpec,
+    PyTreeNodeTypeclass,
+    ShardingLatticeElem,
+    TensorSpec,
+    TreeDef,
+)
 from zero_jax import tree_util as jax_tree_util
 
 from zero_orbax.types import GraphProtocol, PyTree
@@ -211,8 +226,21 @@ class ExportedArtifactRecord:
 
 
 __all__ = [
+    "DType",
+    "Device",
+    "DeviceType",
     "ExportedArtifactRecord",
+    "LogicalMesh",
     "OrbaxDevice",
+    "PartitionSpec",
+    "PyTreeNodeTypeclass",
     "ReconstructedGraphNode",
+    "SHARDING_LATTICE",
     "SerializedArray",
+    "ShardingLatticeElem",
+    "TREE_DEF_EQ",
+    "TREE_DEF_HASH",
+    "TREE_DEF_PRETTY",
+    "TensorSpec",
+    "TreeDef",
 ]

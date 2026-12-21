@@ -13,14 +13,10 @@ from ml_switcheroo_compiler.contracts import (
     FunctionalizedModule,
     PureForwardFn,
     RNGDisciplineWitness,
-    SpatialLayout,
-    StateParadigm,
     TensorTree,
     verify_frontend_dialect_laws,
 )
 from ml_switcheroo_compiler.core.device import Device as CompilerDevice
-from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
-from ml_switcheroo_compiler.core.dtype import parse_dtype_result
 from ml_switcheroo_compiler.core.errors import CompilerDomainError, InvariantViolationFault
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_compiler.core.tensor import ensure_tensor
@@ -28,20 +24,36 @@ from ml_switcheroo_compiler.ops import add as _compiler_add
 from ml_switcheroo_compiler.ops import array as _compiler_array
 from ml_switcheroo_compiler.ops import matmul as _compiler_matmul
 from ml_switcheroo_compiler.ops.random_stateless import stateless_split as _stateless_split
-from ml_switcheroo_ir import (
+from ml_switcheroo_types import (
+    DEVICE_STR_CODEC,
+    DTYPE_STR_CODEC,
+    SHARDING_LATTICE,
     Codec,
     CodecError,
+    Device,
+    DeviceType,
+    DType,
     Eq,
     Err,
+    LogicalMesh,
     NonEmpty,
     Ok,
+    PartitionSpec,
     Result,
+    ShardingLatticeElem,
+    SpatialLayout,
+    StateParadigm,
+    TensorSpec,
+    TreeDef,
     Validation,
+    parse_dtype_result,
 )
 from zero_jax import numpy as jnp
 
 from zero_orbax._algebra.records import OrbaxDevice, SerializedArray
 from zero_orbax.types import PyTree, array_to_nested_list
+
+CompilerDType = DType
 
 CANONICAL_ORBAX_DTYPE_MAP: dict[str, CompilerDType] = {
     "float64": CompilerDType.float64,
@@ -636,10 +648,23 @@ def verify_zero_orbax_dialect_contract() -> Validation[NonEmpty[CompilerDomainEr
 __all__ = [
     "CANONICAL_ORBAX_DTYPE_MAP",
     "COMPILER_TENSOR_VALUE_EQ",
+    "DEVICE_STR_CODEC",
+    "DTYPE_STR_CODEC",
+    "DType",
+    "Device",
+    "DeviceType",
     "JAX_ARRAY_TENSOR_ISO",
+    "LogicalMesh",
+    "PartitionSpec",
     "PureCheckpointedModule",
     "SERIALIZED_ARRAY_TENSOR_ISO",
+    "SHARDING_LATTICE",
     "SUPPORTED_ORBAX_PLATFORMS",
+    "ShardingLatticeElem",
+    "SpatialLayout",
+    "StateParadigm",
+    "TensorSpec",
+    "TreeDef",
     "ZERO_ORBAX_DEVICE_CODEC",
     "ZERO_ORBAX_DEVICE_EQ",
     "ZERO_ORBAX_DIALECT_CONTRACT",

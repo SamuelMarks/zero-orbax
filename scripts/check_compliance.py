@@ -1,4 +1,4 @@
-"""API compliance verification script against local and ml-ecosystem-snapshots v0.0.9 schemas."""
+"""API compliance verification script against local and ml-ecosystem-snapshots v0.0.11 schemas."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ sys.path[:0] = [
     str(pathlib.Path(__file__).resolve().parent.parent / "src"),
 ]
 
+from ml_ecosystem_snapshots import load_op_schema_catalog  # noqa: E402
 from ml_ecosystem_snapshots.cli.resolver import resolve_snapshot_path  # noqa: E402
 from ml_ecosystem_snapshots.errors import format_snapshot_error  # noqa: E402
 from ml_ecosystem_snapshots.frameworks.orbax_checkpoint import CANONICAL_ORBAX_OPS  # noqa: E402
@@ -26,11 +27,11 @@ from ml_ecosystem_snapshots.proofs import (  # noqa: E402
     prove_envelope_valid,
     upgrade_to_hydrated,
 )
-from ml_switcheroo_ir import Err, Invalid, Ok, Result  # noqa: E402
+from ml_switcheroo_types import Err, Invalid, Ok, Result  # noqa: E402
 
 from scripts.check_docs import _extract_documented_args  # noqa: E402
 
-RELEASE_SNAPSHOT_FILENAME: str = "orbax_checkpoint_v0.12.12.json"
+RELEASE_SNAPSHOT_FILENAME: str = "orbax_checkpoint_v0.12.13.json"
 
 NAMESPACE_EMULATING_CLASSES: frozenset[str] = frozenset(
     {
@@ -318,7 +319,7 @@ def load_proven_orbax_snapshot(
     *,
     snapshot_filename: str = RELEASE_SNAPSHOT_FILENAME,
 ) -> Result[str, ProvenSnapshot[EnvelopeAndHydratedPhase]]:
-    """Resolve, envelope-validate, and hydrate ``orbax_checkpoint_v0.12.12.json`` via ``ProvenSnapshot``.
+    """Resolve, envelope-validate, and hydrate ``orbax_checkpoint_v0.12.13.json`` via ``ProvenSnapshot``.
 
     Args:
         release_snapshot_path: Optional explicit path to the snapshot JSON. Defaults to None.
@@ -329,13 +330,13 @@ def load_proven_orbax_snapshot(
     """
     if release_snapshot_path is not None:
         if not os.path.exists(release_snapshot_path):
-            return Err(f"Error: v0.0.9 release snapshot not found at {release_snapshot_path}")
+            return Err(f"Error: v0.0.11 release snapshot not found at {release_snapshot_path}")
         resolved_path = release_snapshot_path
     else:
         path_res = resolve_snapshot_path(snapshot_filename)
         if isinstance(path_res, Err):
             return Err(
-                f"Error: v0.0.9 release snapshot not found: {format_snapshot_error(path_res.error)}"
+                f"Error: v0.0.11 release snapshot not found: {format_snapshot_error(path_res.error)}"
             )
         resolved_path = path_res.value
 
@@ -550,12 +551,15 @@ def collect_ast_definitions(
 def verify_v009_compliance(
     definitions: Mapping[str, ast.ClassDef | ast.FunctionDef],
     release_snapshot_path: str | None = None,
+    *,
+    catalog_domain: str = "orbax",
 ) -> list[str]:
-    """Verify AST definitions against ``ml-ecosystem-snapshots`` v0.0.9 canonical ops and ``ProvenSnapshot``.
+    """Verify AST definitions against ``ml-ecosystem-snapshots`` v0.0.11 canonical ops, catalog, and ``ProvenSnapshot``.
 
     Args:
         definitions: Mapping of symbol names to ``ast.ClassDef`` or ``ast.FunctionDef`` nodes.
-        release_snapshot_path: Optional path to ``orbax_checkpoint_v0.12.12.json``. Defaults to None.
+        release_snapshot_path: Optional path to ``orbax_checkpoint_v0.12.13.json``. Defaults to None.
+        catalog_domain: OpSchema catalog domain name to verify via ``load_op_schema_catalog``. Defaults to ``"orbax"``.
 
     Returns:
         list[str]: List of compliance error strings (empty if 100% compliant).
@@ -572,7 +576,7 @@ def verify_v009_compliance(
         node = definitions.get(rel_key) or definitions.get(spec.name)
         if node is None:
             errors.append(
-                f"Missing v0.0.9 canonical symbol: {api_path} (submodule {spec.submodule})"
+                f"Missing v0.0.11 canonical symbol: {api_path} (submodule {spec.submodule})"
             )
             continue
         actual_kind = "class" if isinstance(node, ast.ClassDef) else "function"
@@ -595,6 +599,25 @@ def verify_v009_compliance(
             if p_name not in doc_args:
                 errors.append(f"Missing docstring entry for parameter '{p_name}' on {api_path}")
 
+    catalog_res = load_op_schema_catalog(catalog_domain)
+    if isinstance(catalog_res, Err):
+        errors.append(
+            f"Error: catalog '{catalog_domain}' load failed: {format_snapshot_error(catalog_res.error)}"
+        )
+    else:
+        for op_name, op_schema in sorted(catalog_res.value.items()):
+            cat_node = definitions.get(op_name)
+            if cat_node is None:
+                errors.append(f"Missing catalog symbol in '{catalog_domain}_ops.json': {op_name}")
+                continue
+            cat_params, _, _ = _extract_node_params_and_doc(cat_node)
+            cat_param_names = {p[0] for p in cat_params}
+            for req_name in (*op_schema.inputs, *op_schema.attributes.keys()):
+                if req_name not in cat_param_names:
+                    errors.append(
+                        f"Missing catalog parameter '{req_name}' on {op_name} ({catalog_domain}_ops.json)"
+                    )
+
     proven_res = load_proven_orbax_snapshot(release_snapshot_path)
     if isinstance(proven_res, Err):
         errors.append(proven_res.error)
@@ -609,17 +632,20 @@ def verify_v009_compliance(
         )
         node = definitions.get(rel_entry_key) or definitions.get(entry.name)
         if node is None:
-            errors.append(f"Missing v0.12.12 release symbol: {api_path_val}")
+            errors.append(f"Missing v0.12.13 release symbol: {api_path_val}")
             continue
         param_specs, doc, _ = _extract_node_params_and_doc(node)
         if not doc.strip():
-            errors.append(f"Missing docstring on v0.12.12 symbol: {api_path_val}")
+            errors.append(f"Missing docstring on v0.12.13 symbol: {api_path_val}")
         actual_names = {p[0] for p in param_specs}
         for p_item in entry.params:
             if p_item.name not in actual_names:
-                errors.append(f"Missing v0.12.12 parameter '{p_item.name}' on {api_path_val}")
+                errors.append(f"Missing v0.12.13 parameter '{p_item.name}' on {api_path_val}")
 
     return errors
+
+
+verify_v011_compliance = verify_v009_compliance
 
 
 def check_compliance(
@@ -627,11 +653,11 @@ def check_compliance(
     release_snapshot_path: str | None = None,
     source_files: Sequence[str] = DEFAULT_SOURCE_FILES,
 ) -> tuple[bool, list[str]]:
-    """Run the full API and ``ml-ecosystem-snapshots`` v0.0.9 compliance check.
+    """Run the full API and ``ml-ecosystem-snapshots`` v0.0.11 compliance check.
 
     Args:
         snapshot_path: Optional override path to a structural snapshot JSON. Defaults to None.
-        release_snapshot_path: Optional override path to ``orbax_checkpoint_v0.12.12.json``. Defaults to None.
+        release_snapshot_path: Optional override path to ``orbax_checkpoint_v0.12.13.json``. Defaults to None.
         source_files: Sequence of source files to parse for AST compliance. Defaults to ``DEFAULT_SOURCE_FILES``.
 
     Returns:
@@ -668,7 +694,7 @@ def main(
 
     Args:
         snapshot_path: Optional override path to ``orbax_api_snapshot.json``. Defaults to None.
-        release_snapshot_path: Optional override path to ``orbax_checkpoint_v0.12.12.json``. Defaults to None.
+        release_snapshot_path: Optional override path to ``orbax_checkpoint_v0.12.13.json``. Defaults to None.
 
     Returns:
         int: Exit code (0 on 100% compliance, 1 on failure).

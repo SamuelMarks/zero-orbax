@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import pathlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import TracebackType
+from typing import TypeVar, overload
 
-from zero_orbax._checkpoint.args_lib import _unwrap_checkpoint_arg
+from ml_switcheroo_types import Err, Ok, Result
+from zero_jax import numpy as jnp
+
+from zero_orbax._algebra import (
+    ShapeDTypeRestoreDomainFault,
+    StoragePathDomainFault,
+    ZeroOrbaxError,
+)
+from zero_orbax._checkpoint.args_lib import _CheckpointArgsBase, _unwrap_checkpoint_arg
 from zero_orbax._checkpoint.future_lib import Future
 from zero_orbax._checkpoint.handlers_lib import (
     AsyncCheckpointHandler,
@@ -26,6 +35,7 @@ from zero_orbax.types import (
     BarrierSyncFn,
     CheckpointMetadataStoreProtocol,
     FileOptions,
+    FlaxGraphDefProtocol,
     JsonValue,
     MultiprocessingOptions,
     PathLike,
@@ -34,6 +44,94 @@ from zero_orbax.types import (
     TemporaryPathProtocol,
     normalize_path,
 )
+
+_ItemT = TypeVar("_ItemT", bound=PyTree)
+
+
+def _validate_restored_against_template(
+    restored: PyTree,
+    template: PyTree,
+    path_prefix: str = "$",
+) -> Result[ZeroOrbaxError, None]:
+    """Validate that ``restored`` matches ``template``'s container structure, leaf types, shapes, and dtypes.
+
+    Args:
+        restored: Restored PyTree node.
+        template: Reference template PyTree node.
+        path_prefix: Human-readable tree path for diagnostic fault reporting.
+
+    Returns:
+        Result[ZeroOrbaxError, None]: ``Ok(None)`` when valid, or ``Err(ShapeDTypeRestoreDomainFault)``.
+    """
+    if isinstance(template, Mapping):
+        if not isinstance(restored, Mapping) or set(restored.keys()) != set(template.keys()):
+            return Err(
+                ShapeDTypeRestoreDomainFault(
+                    expected_shape=None,
+                    actual_shape=None,
+                    expected_dtype=None,
+                    actual_dtype=None,
+                    detail=f"Mapping keys mismatch at {path_prefix}.",
+                )
+            )
+        for key, tmpl_val in template.items():
+            sub_res = _validate_restored_against_template(
+                restored[key], tmpl_val, f"{path_prefix}.{key}"
+            )
+            if isinstance(sub_res, Err):
+                return sub_res
+        return Ok(None)
+    if isinstance(template, (tuple, list)):
+        if type(restored) is not type(template) or len(restored) != len(template):
+            return Err(
+                ShapeDTypeRestoreDomainFault(
+                    expected_shape=None,
+                    actual_shape=None,
+                    expected_dtype=None,
+                    actual_dtype=None,
+                    detail=f"Sequence structure mismatch at {path_prefix}.",
+                )
+            )
+        for idx, (r_val, t_val) in enumerate(zip(restored, template, strict=True)):
+            sub_res = _validate_restored_against_template(r_val, t_val, f"{path_prefix}[{idx}]")
+            if isinstance(sub_res, Err):
+                return sub_res
+        return Ok(None)
+    if isinstance(template, jnp.ndarray):
+        t_shape = tuple(int(d) for d in template.shape if isinstance(d, int))
+        if not isinstance(restored, jnp.ndarray):
+            return Err(
+                ShapeDTypeRestoreDomainFault(
+                    expected_shape=t_shape,
+                    actual_shape=None,
+                    expected_dtype=str(template.dtype),
+                    actual_dtype=type(restored).__name__,
+                    detail=f"Expected jnp.ndarray leaf at {path_prefix}.",
+                )
+            )
+        r_shape = tuple(int(d) for d in restored.shape if isinstance(d, int))
+        if r_shape != t_shape or str(restored.dtype) != str(template.dtype):
+            return Err(
+                ShapeDTypeRestoreDomainFault(
+                    expected_shape=t_shape,
+                    actual_shape=r_shape,
+                    expected_dtype=str(template.dtype),
+                    actual_dtype=str(restored.dtype),
+                    detail=f"Array shape or dtype mismatch at {path_prefix}.",
+                )
+            )
+        return Ok(None)
+    if type(restored) is not type(template):
+        return Err(
+            ShapeDTypeRestoreDomainFault(
+                expected_shape=None,
+                actual_shape=None,
+                expected_dtype=type(template).__name__,
+                actual_dtype=type(restored).__name__,
+                detail=f"Leaf type mismatch at {path_prefix}.",
+            )
+        )
+    return Ok(None)
 
 
 class AbstractCheckpointer:
@@ -72,17 +170,77 @@ class AbstractCheckpointer:
         """
         raise NotImplementedError
 
+    @overload
     def restore(
         self,
-        path: PathLike,
+        directory: PathLike,
+        item: FlaxGraphDefProtocol | _CheckpointArgsBase,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | PyTree:
+        """Overload for restoring given a ``FlaxGraphDefProtocol`` or ``CheckpointArgs`` wrapper.
+
+        Args:
+            directory: Source path to restore from.
+            item: GraphDef or ``CheckpointArgs`` descriptor.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | PyTree: Restored item or ``Future``.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: _ItemT,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | _ItemT:
+        """Overload for restoring into a typed template ``_ItemT``.
+
+        Args:
+            directory: Source path to restore from.
+            item: Target structure to restore into.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | _ItemT: Restored item matching ``_ItemT`` or ``Future``.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: None = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | PyTree:
+        """Overload for restoring without a target template.
+
+        Args:
+            directory: Source path to restore from.
+            item: ``None`` when restoring untyped checkpoint structure.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | PyTree: Restored PyTree or ``Future``.
+        """
+
+    def restore(
+        self,
+        directory: PathLike,
         item: PyTree = None,
         *pos_args: PyTree,
         **kwargs: PyTree,
     ) -> Future | PyTree:
-        """Restore an item from the specified path.
+        """Restore an item from the specified directory.
 
         Args:
-            path: Source path to restore from.
+            directory: Source path to restore from.
             item: Target structure to restore into. Defaults to None.
             *pos_args: Additional positional restore arguments.
             **kwargs: Additional keyword restore arguments.
@@ -165,8 +323,8 @@ def _instantiate_temporary_path(
     return temp_cls()
 
 
-class Checkpointer(AbstractCheckpointer):
-    """Synchronous checkpointer wrapping a ``CheckpointHandler``."""
+class _BaseCheckpointerImpl(AbstractCheckpointer):
+    """Shared handler, path, and metadata implementation for synchronous and asynchronous checkpointers."""
 
     def __init__(
         self,
@@ -183,7 +341,7 @@ class Checkpointer(AbstractCheckpointer):
         atomicity_options: AtomicityOptions | None = None,
         temporary_path_class: type[TemporaryPathProtocol] | None = None,
     ) -> None:
-        """Initialize the synchronous Checkpointer.
+        """Initialize shared checkpointer state.
 
         Args:
             handler: The ``CheckpointHandler`` used to save and restore items. Defaults to None.
@@ -224,13 +382,13 @@ class Checkpointer(AbstractCheckpointer):
         )
         self.temporary_path_class = self.temporary_path_cls
 
-    def save(
+    def _save_sync(
         self,
         path: PathLike,
         item: PyTree = None,
         *pos_args: PyTree,
         **kwargs: PyTree,
-    ) -> Future | None:
+    ) -> None:
         """Save ``item`` synchronously to ``path`` using the configured handler.
 
         Args:
@@ -238,9 +396,6 @@ class Checkpointer(AbstractCheckpointer):
             item: Item to save. Defaults to None.
             *pos_args: Additional positional arguments forwarded to the handler.
             **kwargs: Additional keyword arguments forwarded to the handler.
-
-        Returns:
-            Future | None: Always returns ``None`` for synchronous ``Checkpointer``.
         """
         perm_mode = (
             self.file_options.path_permission_mode if self.file_options is not None else None
@@ -271,29 +426,28 @@ class Checkpointer(AbstractCheckpointer):
             self.barrier_sync_fn(str(path), 300)
         if self.checkpoint_metadata_store is not None:
             self.checkpoint_metadata_store.write(path, {"path": str(path)})
-        return None
 
-    def restore(
+    def _restore_sync(
         self,
-        path: PathLike,
+        directory: PathLike,
         item: PyTree = None,
         *pos_args: PyTree,
         **kwargs: PyTree,
-    ) -> Future | PyTree:
-        """Restore an item synchronously from ``path`` using the configured handler.
+    ) -> PyTree:
+        """Restore an item synchronously from ``directory`` using the configured handler.
 
         Args:
-            path: Source path for the checkpoint.
+            directory: Source path for the checkpoint.
             item: Optional target structure to restore into. Defaults to None.
             *pos_args: Additional positional arguments forwarded to the handler.
             **kwargs: Additional keyword arguments forwarded to the handler.
 
         Returns:
-            Future | PyTree: The restored item.
+            PyTree: The restored item.
         """
         if self.handler is not None:
-            return self.handler.restore(path, item, *pos_args, **kwargs)
-        key = str(path).rstrip("/")
+            return self.handler.restore(directory, item, *pos_args, **kwargs)
+        key = str(directory).rstrip("/")
         raw = FileSystemIO().read(f"{key}/checkpoint.msgpack")
         if raw:
             return MsgpackEngine().unpackb(raw)
@@ -350,7 +504,156 @@ class Checkpointer(AbstractCheckpointer):
             self.checkpoint_metadata_store.close()
 
 
-class AsyncCheckpointer(Checkpointer):
+class Checkpointer(_BaseCheckpointerImpl):
+    """Synchronous checkpointer wrapping a ``CheckpointHandler``."""
+
+    def __init__(
+        self,
+        handler: CheckpointHandler | None = None,
+        *,
+        primary_host: int | None = 0,
+        active_processes: set[int] | None = None,
+        barrier_sync_fn: BarrierSyncFn | None = None,
+        path_permission_mode: int | None = None,
+        checkpoint_metadata_store: CheckpointMetadataStoreProtocol | None = None,
+        temporary_path_cls: type[TemporaryPathProtocol] | None = None,
+        multiprocessing_options: MultiprocessingOptions | None = None,
+        file_options: FileOptions | None = None,
+        atomicity_options: AtomicityOptions | None = None,
+        temporary_path_class: type[TemporaryPathProtocol] | None = None,
+    ) -> None:
+        """Initialize the synchronous Checkpointer.
+
+        Args:
+            handler: The ``CheckpointHandler`` used to save and restore items. Defaults to None.
+            primary_host: Primary host index for multi-process metadata writes. Defaults to 0.
+            active_processes: Optional set of active process indices. Defaults to None.
+            barrier_sync_fn: Optional barrier synchronization callback. Defaults to None.
+            path_permission_mode: Optional octal permission mode for created directories. Defaults to None.
+            checkpoint_metadata_store: Optional metadata store implementation. Defaults to None.
+            temporary_path_cls: Optional class used to manage temporary staging paths. Defaults to None.
+            multiprocessing_options: Optional ``MultiprocessingOptions``. Defaults to None.
+            file_options: Optional ``FileOptions``. Defaults to None.
+            atomicity_options: Optional ``AtomicityOptions``. Defaults to None.
+            temporary_path_class: Optional alias for ``temporary_path_cls``. Defaults to None.
+        """
+        super().__init__(
+            handler=handler,
+            primary_host=primary_host,
+            active_processes=active_processes,
+            barrier_sync_fn=barrier_sync_fn,
+            path_permission_mode=path_permission_mode,
+            checkpoint_metadata_store=checkpoint_metadata_store,
+            temporary_path_cls=temporary_path_cls,
+            multiprocessing_options=multiprocessing_options,
+            file_options=file_options,
+            atomicity_options=atomicity_options,
+            temporary_path_class=temporary_path_class,
+        )
+
+    def save(
+        self,
+        path: PathLike,
+        item: PyTree = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Save ``item`` synchronously to ``path`` using the configured handler.
+
+        Args:
+            path: Destination path for the checkpoint.
+            item: Item to save. Defaults to None.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: Always returns ``None`` for synchronous ``Checkpointer``.
+        """
+        self._save_sync(path, item, *pos_args, **kwargs)
+        return None
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: FlaxGraphDefProtocol | _CheckpointArgsBase,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for synchronous restore given a ``FlaxGraphDefProtocol`` or ``CheckpointArgs`` wrapper.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: GraphDef or ``CheckpointArgs`` descriptor.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: Restored PyTree or module.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: _ItemT,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> _ItemT:
+        """Overload for synchronous restore preserving the exact static type ``_ItemT`` of ``item``.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: Target structure template of type ``_ItemT``.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            _ItemT: Restored item matching ``_ItemT``.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: None = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for synchronous restore without a target template.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: ``None`` when restoring untyped checkpoint structure.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: The restored PyTree item.
+        """
+
+    def restore(
+        self,
+        directory: PathLike,
+        item: PyTree = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Restore an item synchronously from ``directory`` using the configured handler.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: Optional target structure to restore into. Defaults to None.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: The restored item.
+        """
+        return self._restore_sync(directory, item, *pos_args, **kwargs)
+
+
+class AsyncCheckpointer(_BaseCheckpointerImpl):
     """Asynchronous checkpointer coordinating background saves and futures."""
 
     def __init__(
@@ -468,7 +771,7 @@ class AsyncCheckpointer(Checkpointer):
 
             fut = Future(result=None, commit_callback=_commit)
         else:
-            super().save(path, item, *pos_args, **kwargs)
+            self._save_sync(path, item, *pos_args, **kwargs)
 
             def _sync_commit() -> None:
                 """Run async_options barrier synchronization after synchronous handler save."""
@@ -482,9 +785,69 @@ class AsyncCheckpointer(Checkpointer):
         self._pending_futures.append(fut)
         return fut
 
+    @overload
     def restore(
         self,
-        path: PathLike,
+        directory: PathLike,
+        item: FlaxGraphDefProtocol | _CheckpointArgsBase,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | PyTree:
+        """Overload for asynchronous restore given a ``FlaxGraphDefProtocol`` or ``CheckpointArgs`` wrapper.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: GraphDef or ``CheckpointArgs`` descriptor.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | PyTree: Future wrapping the restored item.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: _ItemT,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | _ItemT:
+        """Overload for asynchronous restore into target structure ``_ItemT``.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: Target structure to restore into.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | _ItemT: Future wrapping the restored item.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: None = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> Future | PyTree:
+        """Overload for asynchronous restore without a target template.
+
+        Args:
+            directory: Source path for the checkpoint.
+            item: ``None`` when restoring untyped checkpoint structure.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            Future | PyTree: Future wrapping the restored item.
+        """
+
+    def restore(
+        self,
+        directory: PathLike,
         item: PyTree = None,
         *pos_args: PyTree,
         **kwargs: PyTree,
@@ -492,7 +855,7 @@ class AsyncCheckpointer(Checkpointer):
         """Initiate an asynchronous restore operation and return a ``Future``.
 
         Args:
-            path: Source path for the checkpoint.
+            directory: Source path for the checkpoint.
             item: Optional target structure to restore into. Defaults to None.
             *pos_args: Additional positional restore arguments.
             **kwargs: Additional keyword restore arguments.
@@ -500,7 +863,7 @@ class AsyncCheckpointer(Checkpointer):
         Returns:
             Future | PyTree: Future wrapping the restored item.
         """
-        restored = super().restore(path, item, *pos_args, **kwargs)
+        restored = self._restore_sync(directory, item, *pos_args, **kwargs)
         fut = Future(result=restored)
         self._pending_futures.append(fut)
         return fut
@@ -560,6 +923,116 @@ class PyTreeCheckpointer(Checkpointer):
         self.use_zarr3 = use_zarr3
         self.use_compression = use_compression
 
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: FlaxGraphDefProtocol | _CheckpointArgsBase,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for synchronous PyTree restore given a ``FlaxGraphDefProtocol`` or ``CheckpointArgs`` wrapper.
+
+        Args:
+            directory: Source checkpoint directory path.
+            item: GraphDef or ``CheckpointArgs`` descriptor.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: Restored PyTree or module.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: _ItemT,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> _ItemT:
+        """Overload for synchronous PyTree restore preserving the exact static type ``_ItemT`` of ``item``.
+
+        Args:
+            directory: Source checkpoint directory path.
+            item: Target PyTree template of type ``_ItemT``.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            _ItemT: Restored PyTree matching ``_ItemT``.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: None = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for synchronous PyTree restore without a target template.
+
+        Args:
+            directory: Source checkpoint directory path.
+            item: ``None`` when restoring untyped checkpoint structure.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: The restored PyTree item.
+        """
+
+    def restore(
+        self,
+        directory: PathLike,
+        item: PyTree = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Restore a PyTree synchronously from ``directory``.
+
+        Args:
+            directory: Source checkpoint directory path.
+            item: Optional target PyTree template. Defaults to None.
+            *pos_args: Additional positional arguments forwarded to the handler.
+            **kwargs: Additional keyword arguments forwarded to the handler.
+
+        Returns:
+            PyTree: The restored PyTree item.
+        """
+        return self._restore_sync(directory, item, *pos_args, **kwargs)
+
+    def restore_typed(
+        self,
+        directory: PathLike,
+        template: _ItemT,
+    ) -> Result[ZeroOrbaxError, _ItemT]:
+        """Restore a PyTree synchronously and validate its structure, leaf types, shapes, and dtypes against ``template``.
+
+        Args:
+            directory: Source checkpoint directory path.
+            template: Target PyTree template specifying expected container structure, leaf types, shapes, and dtypes.
+
+        Returns:
+            Result[ZeroOrbaxError, _ItemT]: ``Ok(restored)`` matching ``_ItemT`` or ``Err(ZeroOrbaxError)``.
+        """
+        key = str(directory).rstrip("/")
+        if not FileSystemIO().read(f"{key}/checkpoint.msgpack"):
+            return Err(
+                StoragePathDomainFault(
+                    path=str(directory),
+                    operation="restore_typed",
+                    is_missing=True,
+                    detail=f"Checkpoint artifact missing at {directory!r}.",
+                )
+            )
+        restored: _ItemT = self.restore(directory, template)
+        check_res = _validate_restored_against_template(restored, template)
+        if isinstance(check_res, Err):
+            return check_res
+        return Ok(restored)
+
 
 class StandardCheckpointer(AsyncCheckpointer):
     """Asynchronous checkpointer pre-configured with ``StandardCheckpointHandler``."""
@@ -615,25 +1088,85 @@ class StandardCheckpointer(AsyncCheckpointer):
         )
         self.extra_kwargs: dict[str, PyTree] = dict(kwargs)
 
+    @overload
     def restore(
         self,
-        path: PathLike,
+        directory: PathLike,
+        item: FlaxGraphDefProtocol | _CheckpointArgsBase,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for standard PyTree restore given a ``FlaxGraphDefProtocol`` or ``CheckpointArgs`` wrapper.
+
+        Args:
+            directory: Source checkpoint path.
+            item: GraphDef or ``CheckpointArgs`` descriptor.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            PyTree: The restored PyTree or module.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: _ItemT,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> _ItemT:
+        """Overload for standard PyTree restore preserving the exact static type ``_ItemT`` of ``item``.
+
+        Args:
+            directory: Source checkpoint path.
+            item: Target PyTree template of type ``_ItemT``.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            _ItemT: Restored PyTree matching ``_ItemT``.
+        """
+
+    @overload
+    def restore(
+        self,
+        directory: PathLike,
+        item: None = None,
+        *pos_args: PyTree,
+        **kwargs: PyTree,
+    ) -> PyTree:
+        """Overload for standard PyTree restore without a target template.
+
+        Args:
+            directory: Source checkpoint path.
+            item: ``None`` when restoring untyped checkpoint structure.
+            *pos_args: Additional positional restore arguments.
+            **kwargs: Additional keyword restore arguments.
+
+        Returns:
+            PyTree: The restored PyTree item.
+        """
+
+    def restore(
+        self,
+        directory: PathLike,
         item: PyTree = None,
         *pos_args: PyTree,
         **kwargs: PyTree,
-    ) -> Future | PyTree:
-        """Restore a standard PyTree item from ``path``.
+    ) -> PyTree:
+        """Restore a standard PyTree item from ``directory``.
 
         Args:
-            path: Source checkpoint path.
+            directory: Source checkpoint path.
             item: Optional target PyTree template. Defaults to None.
             *pos_args: Additional positional restore arguments.
             **kwargs: Additional keyword restore arguments.
 
         Returns:
-            Future | PyTree: The restored PyTree item.
+            PyTree: The restored PyTree item.
         """
-        return Checkpointer.restore(self, path, item, *pos_args, **kwargs)
+        return self._restore_sync(directory, item, *pos_args, **kwargs)
 
 
 class abstract_checkpointer:

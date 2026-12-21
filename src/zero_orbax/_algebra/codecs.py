@@ -12,24 +12,28 @@ from typing import TypeAlias, Union
 from ml_switcheroo_compiler import (
     FROZEN_TENSOR_ARCHIVE_CODEC,
     FROZEN_TENSOR_ARCHIVE_EQ,
-    UTF8_BYTES_STR_CODEC,
     FrozenTensorArchive,
 )
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_ir import (
-    Codec,
-    CodecError,
-    Err,
     FrozenLogicalGraph,
-    IrCodecDecodeError,
     LogicalGraph,
-    Ok,
-    Result,
     freeze_graph,
     graph_from_json_result,
     thaw_graph,
 )
-from ml_switcheroo_ir.typeclasses import compose_codec
+from ml_switcheroo_types import (
+    DEVICE_STR_CODEC,
+    DTYPE_STR_CODEC,
+    UTF8_BYTES_STR_CODEC,
+    Codec,
+    CodecError,
+    Err,
+    IrCodecDecodeError,
+    Ok,
+    Result,
+    compose_codec,
+)
 
 from zero_orbax._algebra.errors import (
     IrUpstreamDomainFault,
@@ -994,6 +998,8 @@ def frozen_tensor_archive_to_pytree(archive: FrozenTensorArchive) -> dict[str, P
 
 
 __all__ = [
+    "DEVICE_STR_CODEC",
+    "DTYPE_STR_CODEC",
     "EXPORT_ARTIFACT_BYTES_CODEC",
     "FROZEN_TENSOR_ARCHIVE_CODEC",
     "FROZEN_TENSOR_ARCHIVE_EQ",
@@ -1004,6 +1010,7 @@ __all__ = [
     "MSGPACK_PYTREE_BYTES_CODEC",
     "PRESERVING_MSGPACK_PYTREE_BYTES_CODEC",
     "PackedWireValue",
+    "UTF8_BYTES_STR_CODEC",
     "decode_pytree_wire_result",
     "encode_pytree_wire_result",
     "format_mp_err",

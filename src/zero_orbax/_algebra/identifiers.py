@@ -2,23 +2,33 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from typing import NewType
 
-from ml_switcheroo_ir import (
+from ml_switcheroo_types import (
     Err,
     Invalid,
     MeshAxisName,
     NodeId,
     NonEmpty,
+    NonNegativeFloat,
+    NonNegativeInt,
     Ok,
     OpName,
+    PositiveInt,
     Result,
+    Sha256Hex,
     SsaValueName,
     Valid,
+    ValidatedShape,
     Validation,
+    compute_sha256_hex,
     is_non_bool_int,
+    parse_non_negative_float,
+    parse_non_negative_int,
+    parse_positive_int,
+    parse_sha256_hex,
+    validate_concrete_shape,
 )
 
 from zero_orbax._algebra.errors import (
@@ -92,7 +102,7 @@ def validate_checkpoint_step(
     step: int,
     directory: str = "",
 ) -> Result[ZeroOrbaxDomainError, CheckpointStep]:
-    """Validate a non-boolean non-negative checkpoint step integer.
+    """Validate a non-boolean non-negative checkpoint step integer via Tier-0 ``parse_non_negative_int``.
 
     Args:
         step: Candidate training step number.
@@ -101,7 +111,8 @@ def validate_checkpoint_step(
     Returns:
         Result[ZeroOrbaxDomainError, CheckpointStep]: ``Ok(CheckpointStep)`` or ``Err(StepDirectoryDomainFault)``.
     """
-    if not is_non_bool_int(step) or step < 0:
+    parsed = parse_non_negative_int(step)
+    if isinstance(parsed, Err):
         return Err(
             StepDirectoryDomainFault(
                 step=int(step),
@@ -109,13 +120,13 @@ def validate_checkpoint_step(
                 detail=f"Checkpoint step must be a non-boolean non-negative integer, got {step!r}.",
             )
         )
-    return Ok(CheckpointStep(step))
+    return Ok(CheckpointStep(int(parsed.value)))
 
 
 def validate_positive_interval_steps(
     interval: int,
 ) -> Result[ZeroOrbaxDomainError, PositiveIntervalSteps]:
-    """Validate ``CheckpointManagerOptions.save_interval_steps`` as a strictly positive non-boolean int.
+    """Validate ``CheckpointManagerOptions.save_interval_steps`` via Tier-0 ``parse_positive_int``.
 
     Args:
         interval: Candidate save interval step count.
@@ -123,20 +134,21 @@ def validate_positive_interval_steps(
     Returns:
         Result[ZeroOrbaxDomainError, PositiveIntervalSteps]: ``Ok`` or ``Err(ManagerOptionsDomainFault)``.
     """
-    if not is_non_bool_int(interval) or interval <= 0:
+    parsed = parse_positive_int(interval)
+    if isinstance(parsed, Err):
         return Err(
             ManagerOptionsDomainFault(
                 option_name="save_interval_steps",
                 detail="save_interval_steps must be positive",
             )
         )
-    return Ok(PositiveIntervalSteps(interval))
+    return Ok(PositiveIntervalSteps(int(parsed.value)))
 
 
 def validate_retention_count(
     max_to_keep: int,
 ) -> Result[ZeroOrbaxDomainError, NonNegativeRetentionCount]:
-    """Validate ``CheckpointManagerOptions.max_to_keep`` as a non-boolean non-negative integer.
+    """Validate ``CheckpointManagerOptions.max_to_keep`` via Tier-0 ``parse_non_negative_int``.
 
     Args:
         max_to_keep: Candidate checkpoint retention count.
@@ -144,14 +156,15 @@ def validate_retention_count(
     Returns:
         Result[ZeroOrbaxDomainError, NonNegativeRetentionCount]: ``Ok`` or ``Err(ManagerOptionsDomainFault)``.
     """
-    if not is_non_bool_int(max_to_keep) or max_to_keep < 0:
+    parsed = parse_non_negative_int(max_to_keep)
+    if isinstance(parsed, Err):
         return Err(
             ManagerOptionsDomainFault(
                 option_name="max_to_keep",
                 detail="Setting of `max_to_keep` must be None or non-negative.",
             )
         )
-    return Ok(NonNegativeRetentionCount(max_to_keep))
+    return Ok(NonNegativeRetentionCount(int(parsed.value)))
 
 
 def validate_host_topology(
@@ -167,12 +180,12 @@ def validate_host_topology(
     Returns:
         Result[ZeroOrbaxDomainError, tuple[HostRank, HostCount]]: ``Ok((HostRank, HostCount))`` or ``Err``.
     """
+    rank_res = parse_non_negative_int(host_id)
+    count_res = parse_positive_int(num_hosts)
     if (
-        not is_non_bool_int(host_id)
-        or not is_non_bool_int(num_hosts)
-        or num_hosts <= 0
-        or host_id < 0
-        or host_id >= num_hosts
+        isinstance(rank_res, Err)
+        or isinstance(count_res, Err)
+        or int(rank_res.value) >= int(count_res.value)
     ):
         return Err(
             ShardingTopologyDomainFault(
@@ -181,7 +194,7 @@ def validate_host_topology(
                 detail=f"Invalid host_id={host_id} for num_hosts={num_hosts}.",
             )
         )
-    return Ok((HostRank(host_id), HostCount(num_hosts)))
+    return Ok((HostRank(int(rank_res.value)), HostCount(int(count_res.value))))
 
 
 def validate_timeout(
@@ -190,7 +203,7 @@ def validate_timeout(
     barrier_id: str = "future",
     label: str = "Future",
 ) -> Result[ZeroOrbaxDomainError, NonNegativeTimeout]:
-    """Validate a non-boolean, finite, non-negative timeout duration in seconds.
+    """Validate a non-boolean, finite, non-negative timeout duration via Tier-0 ``parse_non_negative_float``.
 
     Args:
         timeout: Candidate timeout in seconds.
@@ -200,23 +213,23 @@ def validate_timeout(
     Returns:
         Result[ZeroOrbaxDomainError, NonNegativeTimeout]: ``Ok(NonNegativeTimeout)`` or ``Err``.
     """
-    fval = float(timeout)
-    if isinstance(timeout, bool) or not math.isfinite(fval) or fval < 0.0:
+    parsed = parse_non_negative_float(timeout)
+    if isinstance(parsed, Err):
         return Err(
             BarrierTimeoutDomainFault(
                 barrier_id=barrier_id,
-                timeout=fval,
+                timeout=float(timeout),
                 detail=f"{label} timeout must be non-negative, got {timeout}.",
             )
         )
-    return Ok(NonNegativeTimeout(fval))
+    return Ok(NonNegativeTimeout(float(parsed.value)))
 
 
 def validate_array_shape(
     dims: Sequence[int],
     operation: str = "shape",
 ) -> Validation[NonEmpty[ZeroOrbaxDomainError], ValidatedArrayShape]:
-    """Applicatively validate every dimension in ``dims``, accumulating all faults into ``NonEmpty``.
+    """Applicatively validate every dimension in ``dims`` via Tier-0 ``validate_concrete_shape``.
 
     Args:
         dims: Candidate sequence of integer array dimensions.
@@ -225,35 +238,21 @@ def validate_array_shape(
     Returns:
         Validation[NonEmpty[ZeroOrbaxDomainError], ValidatedArrayShape]: ``Valid`` shape or ``Invalid``.
     """
-    faults: list[ZeroOrbaxDomainError] = []
-    cleaned: list[int] = []
-    raw_tuple = tuple(int(d) for d in dims)
-    for idx, dim in enumerate(dims):
-        if not is_non_bool_int(dim):
-            faults.append(
-                ShapeDTypeRestoreDomainFault(
-                    expected_shape=None,
-                    actual_shape=raw_tuple,
-                    expected_dtype=None,
-                    actual_dtype=None,
-                    detail=f"{operation}: dimension[{idx}] must be a non-boolean int, got {dim!r}.",
-                )
+    checked = validate_concrete_shape(dims)
+    if isinstance(checked, Invalid):
+        raw_tuple = tuple(int(d) for d in dims)
+        mapped = tuple(
+            ShapeDTypeRestoreDomainFault(
+                expected_shape=None,
+                actual_shape=raw_tuple,
+                expected_dtype=None,
+                actual_dtype=None,
+                detail=f"{operation}: {err.reason}",
             )
-        elif dim < 0:
-            faults.append(
-                ShapeDTypeRestoreDomainFault(
-                    expected_shape=None,
-                    actual_shape=raw_tuple,
-                    expected_dtype=None,
-                    actual_dtype=None,
-                    detail=f"{operation}: dimension[{idx}] must be >= 0, got {dim}.",
-                )
-            )
-        else:
-            cleaned.append(dim)
-    if faults:
-        return Invalid(NonEmpty(head=faults[0], tail=tuple(faults[1:])))
-    return Valid(ValidatedArrayShape(tuple(cleaned)))
+            for err in checked.errors.to_tuple()
+        )
+        return Invalid(NonEmpty(head=mapped[0], tail=mapped[1:]))
+    return Valid(ValidatedArrayShape(tuple(checked.value)))
 
 
 def parse_serving_signature_key(
@@ -285,20 +284,32 @@ __all__ = [
     "HostRank",
     "MeshAxisName",
     "NodeId",
+    "NonNegativeFloat",
+    "NonNegativeInt",
     "NonNegativeRetentionCount",
     "NonNegativeTimeout",
     "NormalizedStorageKey",
     "OpName",
+    "PositiveInt",
     "PositiveIntervalSteps",
     "ServingSignatureKey",
+    "Sha256Hex",
     "SsaValueName",
     "VIRTUAL_URI_SCHEMES",
     "ValidatedArrayShape",
+    "ValidatedShape",
+    "compute_sha256_hex",
+    "is_non_bool_int",
     "normalize_virtual_uri_key",
+    "parse_non_negative_float",
+    "parse_non_negative_int",
+    "parse_positive_int",
     "parse_serving_signature_key",
+    "parse_sha256_hex",
     "parse_storage_key",
     "validate_array_shape",
     "validate_checkpoint_step",
+    "validate_concrete_shape",
     "validate_host_topology",
     "validate_positive_interval_steps",
     "validate_retention_count",

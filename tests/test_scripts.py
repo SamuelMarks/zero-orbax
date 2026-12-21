@@ -8,7 +8,7 @@ import os
 import pathlib
 import types
 
-from ml_switcheroo_ir import Err
+from ml_switcheroo_types import Err
 
 from scripts import (
     check_allowed_imports,
@@ -381,7 +381,7 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
             {
                 "schema_version": "2.0.0",
                 "target": "orbax_checkpoint",
-                "version": "0.12.12",
+                "version": "0.12.13",
                 "categories": {"array": [{}]},
             }
         ),
@@ -444,6 +444,10 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
                 '    """Doc without args."""',
                 "    def __init__(self, primary_host: int = 0, use_ocdbt: bool = True, *, use_zarr3: bool = False):",
                 "        pass",
+                "class SaveArgs:",
+                '    """Doc for SaveArgs."""',
+                "    def __init__(self, aggregate: bool = False):",
+                "        pass",
             ]
         )
         + NL,
@@ -454,22 +458,31 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
     )
     v009_errs_missing_json = check_compliance.verify_v009_compliance(
         defs,
-        release_snapshot_path=str(tmp_path / "missing_v009.json"),
+        release_snapshot_path=str(tmp_path / "missing_v011.json"),
     )
     assert any("Kind mismatch" in e for e in v009_errs_missing_json)
     assert any("Missing docstring on" in e for e in v009_errs_missing_json)
     assert any("Missing parameter" in e for e in v009_errs_missing_json)
     assert any("Missing type annotation" in e for e in v009_errs_missing_json)
     assert any("Missing docstring entry" in e for e in v009_errs_missing_json)
-    assert any("v0.0.9 release snapshot not found" in e for e in v009_errs_missing_json)
+    assert any("Missing catalog symbol in 'orbax_ops.json'" in e for e in v009_errs_missing_json)
+    assert any("Missing catalog parameter" in e for e in v009_errs_missing_json)
+    assert any("v0.0.11 release snapshot not found" in e for e in v009_errs_missing_json)
 
-    bad_v009_json = tmp_path / "bad_v009.json"
+    bad_cat_errs = check_compliance.verify_v011_compliance(
+        defs,
+        release_snapshot_path=str(tmp_path / "missing_v011.json"),
+        catalog_domain="nonexistent_catalog_domain",
+    )
+    assert any("catalog 'nonexistent_catalog_domain' load failed" in e for e in bad_cat_errs)
+
+    bad_v009_json = tmp_path / "bad_v011.json"
     bad_v009_json.write_text(
         json.dumps(
             {
                 "schema_version": "2.0.0",
                 "target": "orbax_checkpoint",
-                "version": "0.12.12",
+                "version": "0.12.13",
                 "categories": {
                     "array": [
                         {
@@ -496,9 +509,9 @@ def test_check_compliance_and_generate_snapshot(tmp_path: pathlib.Path) -> None:
         defs,
         release_snapshot_path=str(bad_v009_json),
     )
-    assert any("Missing v0.12.12 release symbol" in e for e in v009_errs_rel)
-    assert any("Missing docstring on v0.12.12 symbol" in e for e in v009_errs_rel)
-    assert any("Missing v0.12.12 parameter" in e for e in v009_errs_rel)
+    assert any("Missing v0.12.13 release symbol" in e for e in v009_errs_rel)
+    assert any("Missing docstring on v0.12.13 symbol" in e for e in v009_errs_rel)
+    assert any("Missing v0.12.13 parameter" in e for e in v009_errs_rel)
 
 
 def test_check_function_coverage(tmp_path: pathlib.Path) -> None:
@@ -647,7 +660,7 @@ def test_requirements_and_ci_pins() -> None:
     import zero_orbax
     from scripts import check_api_parity, check_docstring_coverage, check_no_any
 
-    assert zero_orbax.__version__ == "0.12.12"
+    assert zero_orbax.__version__ == "0.12.13"
     assert zero_orbax.checkpoint.__version__ == zero_orbax.__version__
     assert "__version__" in zero_orbax.__all__
 
@@ -674,11 +687,15 @@ def test_requirements_and_ci_pins() -> None:
     assert "pydantic" not in req_txt
     assert "zero-grain" not in req_txt
     assert (
-        "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.10/ml_switcheroo_ir-0.0.10-py3-none-any.whl"
+        "ml-switcheroo-types @ https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl"
         in req_txt
     )
     assert (
-        "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.5/ml_switcheroo_compiler-0.0.5-py3-none-any.whl"
+        "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.12/ml_switcheroo_ir-0.0.12-py3-none-any.whl"
+        in req_txt
+    )
+    assert (
+        "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.7/ml_switcheroo_compiler-0.0.7-py3-none-any.whl"
         in req_txt
     )
     for req_extra in (req_dev_txt, req_test_txt):
@@ -688,7 +705,11 @@ def test_requirements_and_ci_pins() -> None:
             in req_extra
         )
         assert (
-            "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.9/ml_ecosystem_snapshots-0.0.9-py3-none-any.whl"
+            "ml-switcheroo-types @ https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl"
+            in req_extra
+        )
+        assert (
+            "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl"
             in req_extra
         )
     assert "hatch-requirements-txt" in req_dev_txt

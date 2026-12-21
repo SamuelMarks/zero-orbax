@@ -12,7 +12,7 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from typing import TypeAlias
 
-from ml_switcheroo_ir import Err, Ok, Result
+from ml_switcheroo_types import Err, Ok, Result
 
 from zero_orbax._algebra import (
     EXPORT_ARTIFACT_BYTES_CODEC,

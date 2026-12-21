@@ -17,12 +17,24 @@ from typing import Protocol, TypeAlias, TypedDict, TypeGuard, Union, runtime_che
 from ml_switcheroo_compiler.core.dtype import DType as CompilerDType
 from ml_switcheroo_compiler.core.tensor import Tensor as CompilerTensor
 from ml_switcheroo_ir import (
-    AttributeValue,
-    DType,
     FrozenLogicalGraph,
     LogicalGraph,
+)
+from ml_switcheroo_types import (
+    SHARDING_LATTICE,
+    TREE_DEF_EQ,
+    TREE_DEF_HASH,
+    TREE_DEF_PRETTY,
+    AttributeValue,
+    Device,
+    DeviceType,
+    DType,
     LogicalMesh,
     PartitionSpec,
+    PyTreeNodeTypeclass,
+    ShardingLatticeElem,
+    TensorSpec,
+    TreeDef,
 )
 from zero_jax.numpy import ndarray as JaxNdarray
 
@@ -865,6 +877,43 @@ class AtomicityOptions:
     use_snapshot: bool = False
 
 
+@runtime_checkable
+class CompressionSpecProtocol(Protocol):
+    """Protocol for chunk compression descriptors accepted by ``BasePyTreeCheckpointHandler``."""
+
+    @property
+    def codec_name(self) -> str:
+        """Return the canonical compression codec name (e.g. ``'zstd'``).
+
+        Returns:
+            str: Canonical codec identifier.
+        """
+        ...
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ZstdCompression:
+    """Zstandard compression specification for Orbax v0.12.13 PyTree array chunks.
+
+    Attributes:
+        level: Optional Zstandard compression level. Defaults to None.
+    """
+
+    level: int | None = None
+
+    @property
+    def codec_name(self) -> str:
+        """Return the canonical Zstandard codec identifier ``'zstd'``.
+
+        Returns:
+            str: ``'zstd'``.
+        """
+        return "zstd"
+
+
+CompressionSpec: TypeAlias = Union[ZstdCompression, CompressionSpecProtocol, str]
+
+
 @dataclasses.dataclass
 class MemoryLimitOptions:
     """Options controlling host/device memory transfer concurrency limits.
@@ -933,14 +982,19 @@ __all__ = [
     "ArrayProtocol",
     "AsyncOptions",
     "AtomicityOptions",
+    "AttributeValue",
     "BarrierSyncFn",
     "BestFn",
     "BytesSerializableProtocol",
     "CheckpointMetadataStoreProtocol",
     "CheckpointStateDict",
     "CompositeOptions",
+    "CompressionSpec",
+    "CompressionSpecProtocol",
     "DType",
     "DTypeLikeProtocol",
+    "Device",
+    "DeviceType",
     "FileOptions",
     "FlaxGraphDefProtocol",
     "FlaxModuleProtocol",
@@ -971,18 +1025,27 @@ __all__ = [
     "PyTreeLeaf",
     "PyTreeList",
     "PyTreeMetadataOptions",
+    "PyTreeNodeTypeclass",
     "PyTreeTuple",
+    "SHARDING_LATTICE",
     "SaveDecisionPolicyProtocol",
     "ScalarLeaf",
+    "ShardingLatticeElem",
     "ShouldKeepFn",
     "ShouldSaveFn",
+    "TREE_DEF_EQ",
+    "TREE_DEF_HASH",
+    "TREE_DEF_PRETTY",
     "TemporaryPathProtocol",
+    "TensorSpec",
     "ToListProtocol",
     "ToUnderscoreListProtocol",
+    "TreeDef",
     "TypeHandlerProtocol",
     "TypeHandlerRegistryProtocol",
     "ValueTransformFn",
     "VariableValue",
+    "ZstdCompression",
     "array_to_nested_list",
     "infer_array_shape",
     "is_array_protocol",

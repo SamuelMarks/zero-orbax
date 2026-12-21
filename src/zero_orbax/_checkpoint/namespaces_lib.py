@@ -13,9 +13,11 @@ from zero_orbax.types import (
     AbstractLoggerProtocol,
     ArrayMetadataValidatorProtocol,
     CheckpointMetadataStoreProtocol,
+    CompressionSpec,
     PreservationPolicyProtocol,
     PyTree,
     SaveDecisionPolicyProtocol,
+    ZstdCompression,
     is_pytree_dict,
 )
 
@@ -146,6 +148,8 @@ class policies:
 class serialization:
     """Namespace for low-level tensor and msgpack serialization utilities."""
 
+    CompressionSpec = CompressionSpec
+    ZstdCompression = ZstdCompression
     msgpack_serialize = staticmethod(msgpack_utils.msgpack_serialize)
     msgpack_restore = staticmethod(msgpack_utils.msgpack_restore)
 

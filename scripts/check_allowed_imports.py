@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 ALLOWED_RUNTIME_PACKAGES: frozenset[str] = frozenset(
     {
+        "ml_switcheroo_types",
         "ml_switcheroo_ir",
         "ml_switcheroo_compiler",
         "zero_chex",

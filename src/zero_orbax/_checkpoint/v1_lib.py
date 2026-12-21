@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ml_switcheroo_ir import Err
+from ml_switcheroo_types import Err
 
 from zero_orbax._algebra import (
     JSON_METADATA_BYTES_CODEC,

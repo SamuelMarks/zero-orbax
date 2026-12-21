@@ -9,37 +9,48 @@ from ml_switcheroo_ir import (
     ACYCLIC_CANONICAL_OPTIMIZE_PIPELINE,
     FROZEN_LOGICAL_GRAPH_EQ,
     FROZEN_LOGICAL_GRAPH_HASH,
-    AcyclicAndSchemaPhase,
-    AcyclicSchemaShardingPhase,
-    AcyclicSortedPhase,
-    Eq,
-    Err,
     FrozenLogicalGraph,
-    GraphCycleDiagnosticError,
-    HashableWitness,
-    Invalid,
     LogicalGraph,
-    Monoid,
-    NodeId,
-    Ok,
-    Ord,
-    Ordering,
-    Pretty,
     ProvenGraph,
-    Result,
     SchemaValidationBatchError,
-    Semigroup,
     ShardingValidationBatchError,
     freeze_graph,
     prove_acyclic_sorted,
     upgrade_to_schema_valid,
     upgrade_to_sharding_valid,
 )
-from ml_switcheroo_ir.typeclasses.algebra import (
+from ml_switcheroo_types import (
     BOOL_ALL_MONOID,
     BOOL_ANY_MONOID,
+    INT_EQ,
+    INT_ORD,
+    SHARDING_LATTICE,
+    TREE_DEF_EQ,
+    TREE_DEF_HASH,
+    TREE_DEF_PRETTY,
+    AcyclicAndSchemaPhase,
+    AcyclicSchemaShardingPhase,
+    AcyclicSortedPhase,
+    Eq,
+    Err,
+    GraphCycleDiagnosticError,
+    HashableWitness,
+    Invalid,
+    Monoid,
+    NodeId,
+    Ok,
+    Ord,
+    Ordering,
+    Pretty,
+    PyTreeNodeTypeclass,
+    Result,
+    Semigroup,
+    ShardingLatticeElem,
+    TreeDef,
     frozenset_union_monoid,
+    tuple_eq,
     tuple_monoid,
+    tuple_ord,
 )
 
 from zero_orbax._algebra.errors import (
@@ -84,9 +95,14 @@ ORBAX_DEVICE_ORD: Ord[OrbaxDevice] = Ord(
 )
 ORBAX_DEVICE_PRETTY: Pretty[OrbaxDevice] = Pretty(render=repr)
 
+SHAPE_TUPLE_EQ: Eq[tuple[int, ...]] = tuple_eq(INT_EQ)
+SHAPE_TUPLE_ORD: Ord[tuple[int, ...]] = tuple_ord(INT_ORD)
+
 SERIALIZED_ARRAY_EQ: Eq[SerializedArray] = Eq(
     eq=lambda lhs, rhs: bool(
-        lhs.shape == rhs.shape and lhs.dtype == rhs.dtype and lhs.tolist() == rhs.tolist()
+        SHAPE_TUPLE_EQ.eq(lhs.shape, rhs.shape)
+        and lhs.dtype == rhs.dtype
+        and lhs.tolist() == rhs.tolist()
     )
 )
 SERIALIZED_ARRAY_HASH: HashableWitness[SerializedArray] = HashableWitness(
@@ -335,9 +351,18 @@ __all__ = [
     "PYTREE_DICT_MERGE_MONOID",
     "PYTREE_DICT_MERGE_SEMIGROUP",
     "ProvenGraph",
+    "PyTreeNodeTypeclass",
     "SERIALIZED_ARRAY_EQ",
     "SERIALIZED_ARRAY_HASH",
     "SERIALIZED_ARRAY_PRETTY",
+    "SHAPE_TUPLE_EQ",
+    "SHAPE_TUPLE_ORD",
+    "SHARDING_LATTICE",
+    "ShardingLatticeElem",
+    "TREE_DEF_EQ",
+    "TREE_DEF_HASH",
+    "TREE_DEF_PRETTY",
+    "TreeDef",
     "compile_verified_orbax_graph",
     "freeze_orbax_graph",
     "merge_trees_result",
@@ -346,6 +371,8 @@ __all__ = [
     "orbax_pytree_any",
     "orbax_pytree_fold_map",
     "prove_orbax_graph_acyclic",
+    "tuple_eq",
+    "tuple_ord",
     "upgrade_orbax_graph_schema",
     "upgrade_orbax_graph_sharding",
 ]
