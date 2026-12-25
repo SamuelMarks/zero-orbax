@@ -5,23 +5,59 @@ export UV_DYNAMIC_VERSIONING_BYPASS="2.2.0"
 export PDM_BUILD_SCM_VERSION="2.2.0"
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
+GRIFFE_GIT_REPO="git+https://github.com/SamuelMarks/griffe.git@rest"
 
 _is_ready_venv() {
   local venv_dir="$1"
   [ -x "$venv_dir/bin/python3" ] || return 1
-  if [ -f "$venv_dir/.ready_v01213" ]; then
+  if [ -f "$venv_dir/.ready_v01213_jax0122" ]; then
     [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
     return 0
   fi
   "$venv_dir/bin/python3" -c '
+import importlib.metadata as md
 import sys
 if sys.version_info < (3, 10):
     raise SystemExit(1)
 import absl, interrogate, ml_ecosystem_snapshots, ml_switcheroo_compiler, ml_switcheroo_ir, ml_switcheroo_types, mypy, pydantic, pytest, zero_chex, zero_jax, zero_optax
+if tuple(int(part) for part in md.version("zero-jax").split(".")[:3]) < (0, 12, 2):
+    raise SystemExit(1)
 ' >/dev/null 2>&1 || return 1
   [ -x "$venv_dir/bin/ruff" ] || command -v ruff >/dev/null 2>&1 || return 1
-  touch "$venv_dir/.ready_v01213" 2>/dev/null || true
+  touch "$venv_dir/.ready_v01213_jax0122" 2>/dev/null || true
   return 0
+}
+
+_run_pip() {
+  local py_exec="$1"
+  local pip_exec="$2"
+  local uv_exec="$3"
+  shift 3
+  if [ -n "$uv_exec" ]; then
+    "$uv_exec" pip install --python "$py_exec" "$@"
+  else
+    "$pip_exec" install "$@"
+  fi
+}
+
+_install_env_deps() {
+  local py_exec="$1"
+  local pip_exec="$2"
+  local uv_exec="$3"
+  shift 3
+
+  _run_pip "$py_exec" "$pip_exec" "$uv_exec" "$@" -r "$REPO_ROOT/requirements-dev.txt"
+  if [ -d "$REPO_ROOT/../griffe/packages/griffelib" ]; then
+    _run_pip "$py_exec" "$pip_exec" "$uv_exec" "$@" --no-deps \
+      -e "$REPO_ROOT/../griffe/packages/griffelib" \
+      -e "$REPO_ROOT/../griffe/packages/griffecli" \
+      -e "$REPO_ROOT/../griffe"
+  else
+    "$pip_exec" install "$@" --ignore-requires-python --no-deps \
+      "griffelib @ ${GRIFFE_GIT_REPO}#subdirectory=packages/griffelib" \
+      "griffecli @ ${GRIFFE_GIT_REPO}#subdirectory=packages/griffecli" \
+      "griffe @ ${GRIFFE_GIT_REPO}"
+  fi
 }
 
 _bootstrap_cache_venv() {
@@ -35,30 +71,7 @@ _bootstrap_cache_venv() {
 
   if [ -n "$uv_bin" ]; then
     "$uv_bin" venv --seed --python 3.12 --clear "$cache_venv" >/dev/null
-    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet \
-      pytest pytest-cov mypy ruff interrogate pydantic absl-py typing-extensions \
-      build hatchling hatch-requirements-txt editables
-    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet \
-      "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
-    if [ -d "$REPO_ROOT/../griffe/packages/griffelib" ]; then
-      "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet --no-deps \
-        -e "$REPO_ROOT/../griffe/packages/griffelib" \
-        -e "$REPO_ROOT/../griffe/packages/griffecli" \
-        -e "$REPO_ROOT/../griffe"
-    else
-      "$cache_venv/bin/pip" install --quiet --ignore-requires-python --no-deps \
-        "griffelib @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffelib" \
-        "griffecli @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffecli" \
-        "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest"
-    fi
-    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet \
-      "ml-switcheroo-types @ https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl" \
-      "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.12/ml_switcheroo_ir-0.0.12-py3-none-any.whl" \
-      "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.7/ml_switcheroo_compiler-0.0.7-py3-none-any.whl"
-    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet --no-deps \
-      "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl"
-    "$uv_bin" pip install --python "$cache_venv/bin/python" --quiet --no-deps \
-      -r "$REPO_ROOT/requirements.txt"
+    _install_env_deps "$cache_venv/bin/python" "$cache_venv/bin/pip" "$uv_bin" --quiet
   else
     local py_bin=""
     for cand in python3.12 python3.11 python3.10 /opt/homebrew/bin/python3 python3; do
@@ -73,22 +86,7 @@ _bootstrap_cache_venv() {
     fi
     "$py_bin" -m venv "$cache_venv"
     "$cache_venv/bin/pip" install --quiet --upgrade pip
-    "$cache_venv/bin/pip" install --quiet \
-      pytest pytest-cov mypy ruff interrogate pydantic absl-py typing-extensions \
-      build hatchling hatch-requirements-txt editables \
-      "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
-    "$cache_venv/bin/pip" install --quiet --ignore-requires-python --no-deps \
-      "griffelib @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffelib" \
-      "griffecli @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffecli" \
-      "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest"
-    "$cache_venv/bin/pip" install --quiet \
-      "ml-switcheroo-types @ https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl" \
-      "ml-switcheroo-ir @ https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.12/ml_switcheroo_ir-0.0.12-py3-none-any.whl" \
-      "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.7/ml_switcheroo_compiler-0.0.7-py3-none-any.whl"
-    "$cache_venv/bin/pip" install --quiet --no-deps \
-      "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl"
-    "$cache_venv/bin/pip" install --quiet --no-deps \
-      -r "$REPO_ROOT/requirements.txt"
+    _install_env_deps "$cache_venv/bin/python" "$cache_venv/bin/pip" "" --quiet
   fi
 }
 
@@ -123,15 +121,6 @@ fi
 
 echo "Setting up local editable environment..."
 pip uninstall -y zero-grain zero-flax ml-switcheroo >/dev/null 2>&1 || true
-pip install hatchling hatch-requirements-txt editables typing-extensions
-pip install https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl || pip install -e ../ml-switcheroo-types
-pip install https://github.com/SamuelMarks/ml-switcheroo-ir/releases/download/v0.0.12/ml_switcheroo_ir-0.0.12-py3-none-any.whl || pip install -e ../ml-switcheroo-ir
-pip install https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.7/ml_switcheroo_compiler-0.0.7-py3-none-any.whl || pip install --no-deps -e ../ml-switcheroo-compiler
-pip install https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl || true
-if [ -d "../griffe/packages/griffelib" ]; then
-  pip install --no-deps -e ../griffe/packages/griffelib -e ../griffe/packages/griffecli -e ../griffe
-fi
-pip install --no-deps https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl || pip install --no-deps -e ../ml-ecosystem-snapshots
-pip install --no-deps -r requirements.txt
-pip install --no-deps -e .
+_install_env_deps "$(command -v python3 || command -v python)" "$(command -v pip)" ""
+pip install --no-deps -e "$REPO_ROOT"
 echo "Done!"

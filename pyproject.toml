@@ -18,7 +18,7 @@ pattern = "^__version__(?:\\s*:\\s*str)?\\s*=\\s*[\"'](?P<version>[^\"']+)[\"']$
 files = ["requirements.txt"]
 
 [tool.hatch.metadata.hooks.requirements_txt.optional-dependencies]
-dev = ["requirements-dev.txt"]
+dev = ["requirements-test.txt", "requirements-dev.txt"]
 test = ["requirements-test.txt"]
 
 [tool.hatch.build.targets.wheel]

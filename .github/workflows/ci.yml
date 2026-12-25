@@ -30,15 +30,11 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        grep -v '^ml-ecosystem-snapshots' requirements-dev.txt > /tmp/requirements-dev-filtered.txt
-        pip install -r /tmp/requirements-dev-filtered.txt
+        pip install -r requirements-dev.txt
         pip install --ignore-requires-python --no-deps \
           "griffelib @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffelib" \
           "griffecli @ git+https://github.com/SamuelMarks/griffe.git@rest#subdirectory=packages/griffecli" \
           "griffe @ git+https://github.com/SamuelMarks/griffe.git@rest"
-        grep '^ml-ecosystem-snapshots' requirements-dev.txt > /tmp/requirements-snapshots.txt
-        pip install --no-deps -r /tmp/requirements-snapshots.txt
-        pip install --no-deps -r requirements.txt
         pip install --no-deps -e .
 
     - name: Check Code Formatting and Linting (Ruff)

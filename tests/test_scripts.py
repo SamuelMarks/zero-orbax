@@ -671,7 +671,7 @@ def test_requirements_and_ci_pins() -> None:
     assert "[tool.hatch.version]" in pyproject_txt
     assert 'path = "src/zero_orbax/__init__.py"' in pyproject_txt
     assert "[tool.hatch.metadata.hooks.requirements_txt]" in pyproject_txt
-    assert 'dev = ["requirements-dev.txt"]' in pyproject_txt
+    assert 'dev = ["requirements-test.txt", "requirements-dev.txt"]' in pyproject_txt
     assert 'test = ["requirements-test.txt"]' in pyproject_txt
 
     req_txt = (root_dir / "requirements.txt").read_text(encoding="utf-8")
@@ -698,23 +698,38 @@ def test_requirements_and_ci_pins() -> None:
         "ml-switcheroo-compiler @ https://github.com/SamuelMarks/ml-switcheroo-compiler/releases/download/v0.0.7/ml_switcheroo_compiler-0.0.7-py3-none-any.whl"
         in req_txt
     )
-    for req_extra in (req_dev_txt, req_test_txt):
-        assert "typing-extensions" in req_extra
-        assert (
-            "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
-            in req_extra
-        )
-        assert (
-            "ml-switcheroo-types @ https://github.com/SamuelMarks/ml-switcheroo-types/releases/download/v0.0.2/ml_switcheroo_types-0.0.2-py3-none-any.whl"
-            in req_extra
-        )
-        assert (
-            "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl"
-            in req_extra
-        )
+    assert "-r requirements.txt" in req_test_txt
+    assert "-r requirements-test.txt" in req_dev_txt
+    assert "typing-extensions" in req_test_txt
+    assert (
+        "cdd @ https://github.com/offscale/cdd-python/releases/download/v0.0.99rc46/cdd-0.0.99rc46-py3-none-any.whl"
+        in req_test_txt
+    )
+    assert (
+        "ml-ecosystem-snapshots @ https://github.com/SamuelMarks/ml-ecosystem-snapshots/releases/download/v0.0.11/ml_ecosystem_snapshots-0.0.11-py3-none-any.whl"
+        in req_test_txt
+    )
     assert "hatch-requirements-txt" in req_dev_txt
+
+    declared_pkg_names: list[str] = []
+    for raw_req_content in (req_txt, req_test_txt, req_dev_txt):
+        for raw_line in raw_req_content.splitlines():
+            stripped_line = raw_line.strip()
+            if not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("-"):
+                continue
+            pkg_token = (
+                stripped_line.split("@", 1)[0]
+                .split(">=", 1)[0]
+                .split("==", 1)[0]
+                .split("<", 1)[0]
+                .strip()
+                .lower()
+            )
+            declared_pkg_names.append(pkg_token)
+    assert len(declared_pkg_names) == len(set(declared_pkg_names))
+
     expected_zero_wheels = (
-        "zero-jax @ https://github.com/SamuelMarks/zero-jax/releases/download/v0.12.1/zero_jax-0.12.1-py3-none-any.whl",
+        "zero-jax @ https://github.com/SamuelMarks/zero-jax/releases/download/v0.12.2/zero_jax-0.12.2-py3-none-any.whl",
         "zero-chex @ https://github.com/SamuelMarks/zero-chex/releases/download/v0.1.92/zero_chex-0.1.92-py3-none-any.whl",
         "zero-optax @ https://github.com/SamuelMarks/zero-optax/releases/download/v0.2.9/zero_optax-0.2.9-py3-none-any.whl",
     )
@@ -740,6 +755,8 @@ def test_requirements_and_ci_pins() -> None:
     ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     setup_dev_txt = (root_dir / "setup_dev_env.sh").read_text(encoding="utf-8")
     assert "requirements-dev.txt" in ci_txt
+    assert "requirements-dev.txt" in setup_dev_txt
+    assert "releases/download/" not in setup_dev_txt
     assert "pip install --no-deps" in ci_txt
     assert "pip install --no-deps -e ." in ci_txt
     assert "--verify-runtime-closure" in ci_txt
